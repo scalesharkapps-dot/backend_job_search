@@ -328,6 +328,12 @@ class Settings(BaseSettings):
         ``AUTH_PASSWORD_RESET_REDIRECT_URL`` (e.g. ``sharkhire://auth/reset-password``), as configured."""
         return self._unquote(self.AUTH_PASSWORD_RESET_REDIRECT_URL) or None
 
+    @property
+    def email_redirect_url(self) -> str | None:
+        """The ``redirect_to`` for signup-verification e-mails (initial and resent): the app deep link
+        ``AUTH_EMAIL_REDIRECT_URL`` (e.g. ``sharkhire://auth/callback``) without accidental quotes."""
+        return self._unquote(self.AUTH_EMAIL_REDIRECT_URL) or None
+
     def auth_redirect_warnings(self) -> list[str]:
         """Redirect settings that make Supabase fall back to its Site URL (often localhost:3000).
 
@@ -335,7 +341,7 @@ class Settings(BaseSettings):
         """
         warnings: list[str] = []
         for name, value in (
-            ("AUTH_EMAIL_REDIRECT_URL", (self.AUTH_EMAIL_REDIRECT_URL or "").strip()),
+            ("AUTH_EMAIL_REDIRECT_URL", self.email_redirect_url or ""),
             ("AUTH_PASSWORD_RESET_REDIRECT_URL", self.password_reset_redirect_url or ""),
         ):
             if not value and name == "AUTH_PASSWORD_RESET_REDIRECT_URL":
@@ -349,9 +355,12 @@ class Settings(BaseSettings):
                 warnings.append(f"{name} is not an absolute URL/deep link: Supabase will ignore it")
             elif self.is_production and any(h in value.lower() for h in ("localhost", "127.0.0.1", "0.0.0.0")):  # noqa: S104
                 warnings.append(f"{name} points to a local address in production")
-        raw_reset = (self.AUTH_PASSWORD_RESET_REDIRECT_URL or "").strip()
-        if raw_reset and raw_reset != self._unquote(raw_reset):
-            warnings.append("AUTH_PASSWORD_RESET_REDIRECT_URL is wrapped in quotes: the quotes are ignored; remove them")
+        for name, raw in (
+            ("AUTH_EMAIL_REDIRECT_URL", (self.AUTH_EMAIL_REDIRECT_URL or "").strip()),
+            ("AUTH_PASSWORD_RESET_REDIRECT_URL", (self.AUTH_PASSWORD_RESET_REDIRECT_URL or "").strip()),
+        ):
+            if raw and raw != self._unquote(raw):
+                warnings.append(f"{name} is wrapped in quotes: the quotes are ignored; remove them")
         return warnings
 
     def proxy_config_warnings(self) -> list[str]:

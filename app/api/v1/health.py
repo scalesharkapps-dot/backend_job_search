@@ -141,7 +141,7 @@ async def auth_config_health() -> JSONResponse:
     supabase_auth = (
         "configured" if s.supabase_url and s.SUPABASE_ANON_KEY else "missing SUPABASE_URL or SUPABASE_ANON_KEY"
     )
-    email_redirect = "configured" if (s.AUTH_EMAIL_REDIRECT_URL or "").strip() else "missing AUTH_EMAIL_REDIRECT_URL"
+    email_redirect = "configured" if s.email_redirect_url else "missing AUTH_EMAIL_REDIRECT_URL"
     healthy = reset_status == "configured" and supabase_auth == "configured"
     return JSONResponse(
         status_code=200 if healthy else 503,

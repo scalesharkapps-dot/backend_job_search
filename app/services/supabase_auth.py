@@ -168,15 +168,24 @@ class SupabaseAuthClient:
             )
         raise ExternalServiceError("The authentication request failed.", code="auth_error")
 
+    def _email_redirect_params(self) -> dict[str, str] | None:
+        """``redirect_to`` for signup-verification e-mails: ``AUTH_EMAIL_REDIRECT_URL`` without stray quotes.
+
+        Without it Supabase links to the project's Site URL; that is logged by variable name only.
+        """
+        redirect = self.settings.email_redirect_url
+        if not redirect:
+            logger.warning(
+                "AUTH_EMAIL_REDIRECT_URL is not set: verification e-mails will link to the Supabase Site URL"
+            )
+            return None
+        return {"redirect_to": redirect}
+
     # ---- operations ----
     async def sign_up(
         self, email: str, password: str, metadata: dict[str, Any] | None = None
     ) -> dict[str, Any]:
-        params = (
-            {"redirect_to": self.settings.AUTH_EMAIL_REDIRECT_URL}
-            if self.settings.AUTH_EMAIL_REDIRECT_URL
-            else None
-        )
+        params = self._email_redirect_params()
         response = await self._request(
             "POST",
             "/signup",
@@ -230,11 +239,7 @@ class SupabaseAuthClient:
         is the supabase-js SDK option name, not the REST API -- so resent links
         would fall back to the project's Site URL instead of the app deep link.
         """
-        params = (
-            {"redirect_to": self.settings.AUTH_EMAIL_REDIRECT_URL}
-            if self.settings.AUTH_EMAIL_REDIRECT_URL
-            else None
-        )
+        params = self._email_redirect_params()
         response = await self._request(
             "POST", "/resend", json={"type": "signup", "email": email}, params=params
         )
