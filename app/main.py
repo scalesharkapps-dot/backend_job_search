@@ -76,7 +76,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # Names only, never values. Missing billing config fails closed (no access is granted).
         logger.warning("Subscription configuration: %s", warning)
 
-    docs_enabled = settings.ENABLE_DOCS
+    docs_enabled = settings.docs_enabled
+    if docs_enabled and settings.is_production:
+        logger.warning("ENABLE_DOCS=true in production: /docs, /redoc and /openapi.json are publicly reachable")
     app = FastAPI(
         title=settings.APP_NAME,
         description=DESCRIPTION,

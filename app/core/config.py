@@ -47,8 +47,9 @@ class Settings(BaseSettings):
     APP_SECRET_KEY: SecretStr = SecretStr(_INSECURE_DEV_SECRET)
     # Comma-separated list. Native Flutter apps do not need CORS; only list web origins.
     CORS_ORIGINS: str = ""
-    # Enable the interactive docs (/docs, /redoc, /openapi.json).
-    ENABLE_DOCS: bool = True
+    # Interactive docs (/docs, /redoc, /openapi.json). Unset: on everywhere except production, where
+    # they are off (they publish the full API surface). An explicit true/false always wins.
+    ENABLE_DOCS: bool | None = None
     # Reject requests whose Content-Length exceeds this many bytes (uploads included).
     MAX_REQUEST_BODY_BYTES: int = 12 * 1024 * 1024
     # Derive the client IP from X-Forwarded-For. Default off (fail closed): the client IP is the TCP
@@ -253,6 +254,7 @@ class Settings(BaseSettings):
 
     @field_validator(
         "REVENUECAT_ALLOW_SANDBOX", "REVENUECAT_SECRET_API_KEY", "REVENUECAT_WEBHOOK_AUTHORIZATION", "TECHMAP_API_KEY",
+        "ENABLE_DOCS",
         mode="before",
     )
     @classmethod
@@ -287,6 +289,12 @@ class Settings(BaseSettings):
     @property
     def subscription_exempt_roles(self) -> set[str]:
         return {r.strip().lower() for r in self.SUBSCRIPTION_EXEMPT_ROLES.split(",") if r.strip()}
+
+    @property
+    def docs_enabled(self) -> bool:
+        if self.ENABLE_DOCS is None:
+            return not self.is_production
+        return self.ENABLE_DOCS
 
     @property
     def revenuecat_allow_sandbox(self) -> bool:
