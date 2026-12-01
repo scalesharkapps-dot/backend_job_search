@@ -40,6 +40,22 @@ Enter values without quotes. When `AUTH_PASSWORD_RESET_REDIRECT_URL` is missing,
    Set **Site URL** to a real URL, not `http://localhost:3000`: Supabase uses it when a redirect is not allowed.
    **Auth → Emails → SMTP**: configure custom SMTP for production. The built-in mailer sends only a few e-mails per
    hour (`429 RATE_LIMITED`) and only to project team members (`503 email_delivery_unavailable`).
+   SharkHire uses **Resend** (domain `scaleshark.pro` verified in Resend). Enable *Custom SMTP* with:
+
+   | Supabase field | Value |
+   |---|---|
+   | Sender email | `noreply@scaleshark.pro` |
+   | Sender name | `SharkHire` |
+   | Host | `smtp.resend.com` |
+   | Port | `465` (SSL) — or `587` (STARTTLS) |
+   | Username | `resend` |
+   | Password | the Resend API key (sending access is enough) |
+
+   The backend never sends e-mail itself: signup verification (`/auth/signup`), resend-verification and
+   forgot-password call Supabase Auth, and Supabase delivers through this SMTP server with its own templates
+   and links. The backend does not read a `RESEND_API_KEY`; the key belongs in this Supabase setting. After saving,
+   raise **Auth → Rate Limits → "Rate limit for sending emails"** to suit production traffic (the backend still
+   applies its own per-IP/per-address limits and the 3-emails-per-verification-cycle rule).
 3. **JWT signing keys**: prefer asymmetric (ES256/RS256) keys — the API reads the JWKS automatically. The current
    SharkHire project signs with **ES256** (verified 2026-11-16). Only legacy HS256 projects need `SUPABASE_JWT_SECRET`
    **and** `HS256` in `SUPABASE_JWT_ALGORITHMS`.
