@@ -8,6 +8,7 @@ see docs/SECURITY_AND_OPERATIONS.md for the production recommendation.
 
 from __future__ import annotations
 
+import ipaddress
 import math
 import threading
 import time
@@ -61,13 +62,47 @@ class SlidingWindowLimiter:
 limiter = SlidingWindowLimiter()
 
 
+def forwarded_for_entries(request: Request) -> list[str]:
+    """``X-Forwarded-For`` entries in order; repeated header lines count as one list."""
+    return [
+        part.strip()
+        for line in request.headers.getlist("x-forwarded-for")
+        for part in line.split(",")
+        if part.strip()
+    ]
+
+
 def client_ip(request: Request) -> str:
+    """Client IP used for per-IP rate limits.
+
+    Behind a reverse proxy (``TRUST_PROXY_HEADERS``) the address comes from
+    ``X-Forwarded-For``. Each proxy appends the address it received the connection
+    from, so only the right-most ``TRUSTED_PROXY_HOPS`` entries are written by trusted
+    infrastructure; anything to their left was sent by the client and can be forged.
+    The client IP is therefore the entry ``TRUSTED_PROXY_HOPS`` places from the right.
+    This holds only if every proxy appends to or overwrites the header. If the header
+    has fewer entries than trusted hops, or the entry is not an IP address, the
+    direct connection address is used instead (never a client-chosen value).
+
+    It does NOT hold if a proxy passes the client's header through unchanged or sets
+    it only when absent: the right-most entry is then client-controlled and no code
+    in the application can tell. That is why ``TRUST_PROXY_HEADERS`` defaults to off
+    and must only be enabled once the proxy chain has been verified (see
+    ``GET /api/v1/admin/proxy-diagnostics``).
+    """
     settings = get_settings()
-    if settings.TRUST_PROXY_HEADERS:
-        forwarded = request.headers.get("x-forwarded-for")
-        if forwarded:
-            return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+    peer = request.client.host if request.client else "unknown"
+    if not settings.TRUST_PROXY_HEADERS:
+        return peer
+    entries = forwarded_for_entries(request)
+    hops = settings.TRUSTED_PROXY_HOPS
+    if len(entries) < hops:
+        return peer
+    candidate = entries[-hops]
+    try:
+        return str(ipaddress.ip_address(candidate))
+    except ValueError:
+        return peer
 
 
 def rate_limit(

@@ -5,11 +5,12 @@ from __future__ import annotations
 import uuid
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 
 from app.api.deps import DBSession, require_role
+from app.core.config import get_settings
 from app.core.permissions import Admin
-from app.core.rate_limit import rate_limit
+from app.core.rate_limit import client_ip, forwarded_for_entries, rate_limit
 from app.core.responses import ERROR_RESPONSES, ApiResponse, ok, paginate
 from app.models.employer import EmployerAccountStatus, ReportStatus, ReportTargetType, VerificationStatus
 from app.models.job import JobSource, PostingStatus
@@ -53,6 +54,31 @@ def _user(u: Any) -> dict[str, Any]:
 @router.get("/dashboard", response_model=ApiResponse[dict[str, Any]], summary="Platform statistics")
 async def dashboard(_: Admin, db: DBSession) -> dict[str, Any]:
     return ok(await admin.dashboard(db))
+
+
+# ---------------- Deployment diagnostics ----------------
+@router.get("/proxy-diagnostics", response_model=ApiResponse[dict[str, Any]],
+            summary="Show how this request arrived through the proxy chain")
+async def proxy_diagnostics(request: Request, _: Admin) -> dict[str, Any]:
+    """Verify the reverse proxy's forwarding behaviour before enabling ``TRUST_PROXY_HEADERS``.
+
+    Call it from a network whose public IP you know, once without and once with a made-up
+    ``X-Forwarded-For`` (e.g. ``203.0.113.250``), and compare ``x_forwarded_for``:
+    ``[<made-up>, <your IP>]`` = the proxy appends (``TRUSTED_PROXY_HOPS`` = number of entries
+    it adds); ``[<your IP>]`` = it overwrites; ``[<made-up>]`` = pass-through or set-if-absent:
+    the client IP is forgeable, keep ``TRUST_PROXY_HEADERS=false``. Only the caller's own
+    request data is returned (entries capped at 10, 64 characters each).
+    """
+    settings = get_settings()
+    return ok({
+        "socket_peer": request.client.host if request.client else None,
+        "x_forwarded_for": [entry[:64] for entry in forwarded_for_entries(request)[:10]],
+        "x_forwarded_proto": [v[:16] for v in request.headers.getlist("x-forwarded-proto")][:10],
+        "effective_scheme": request.url.scheme,
+        "trust_proxy_headers": settings.TRUST_PROXY_HEADERS,
+        "trusted_proxy_hops": settings.TRUSTED_PROXY_HOPS,
+        "resolved_client_ip": client_ip(request),
+    })
 
 
 # ---------------- Users ----------------

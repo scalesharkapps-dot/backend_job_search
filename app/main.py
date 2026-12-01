@@ -15,7 +15,7 @@ from app.core.config import Settings, get_settings
 from app.core.database import dispose_engine
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
-from app.core.middleware import BodySizeLimitMiddleware, RequestContextMiddleware
+from app.core.middleware import BodySizeLimitMiddleware, ForwardedProtoMiddleware, RequestContextMiddleware
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +70,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     for warning in settings.auth_redirect_warnings():
         logger.warning("Auth e-mail configuration: %s", warning)
+    for warning in settings.proxy_config_warnings():
+        logger.warning("Proxy configuration: %s", warning)
     for warning in settings.subscription_config_warnings():
         # Names only, never values. Missing billing config fails closed (no access is granted).
         logger.warning("Subscription configuration: %s", warning)
@@ -98,7 +100,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             expose_headers=["X-Request-ID", "Retry-After"],
         )
     app.add_middleware(BodySizeLimitMiddleware)
-    app.add_middleware(RequestContextMiddleware)  # outermost: request ID + access log
+    app.add_middleware(RequestContextMiddleware)  # request ID + access log
+    # Outermost: restore the https scheme behind a TLS-terminating proxy before anything builds URLs.
+    app.add_middleware(ForwardedProtoMiddleware)
     register_exception_handlers(app)
 
     app.add_api_route(
