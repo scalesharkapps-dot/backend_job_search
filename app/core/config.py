@@ -51,8 +51,19 @@ class Settings(BaseSettings):
     ENABLE_DOCS: bool = True
     # Reject requests whose Content-Length exceeds this many bytes (uploads included).
     MAX_REQUEST_BODY_BYTES: int = 12 * 1024 * 1024
-    # Trust X-Forwarded-For for client IP (enable only behind a trusted proxy).
+    # Derive the client IP from X-Forwarded-For. Default off (fail closed): the client IP is the TCP
+    # peer, which a client cannot forge, but behind a proxy every client then shares the proxy's
+    # per-IP rate-limit bucket. Enable ONLY after verifying that every proxy in front of the app
+    # appends (or overwrites) X-Forwarded-For; a proxy that passes the client's header through or
+    # sets it only when absent makes the client IP forgeable (docs/PRODUCTION_DEPLOYMENT.md §10).
     TRUST_PROXY_HEADERS: bool = False
+    # Number of proxies that append to X-Forwarded-For (verified, never assumed). The client IP is the
+    # entry this many places from the RIGHT. Too few fails closed (shared bucket); too many is forgeable.
+    TRUSTED_PROXY_HOPS: int = Field(default=1, ge=1, le=5)
+    # Honour X-Forwarded-Proto (http/https only) for the request scheme, e.g. FastAPI's trailing-slash
+    # redirects behind a TLS-terminating proxy. Independent of TRUST_PROXY_HEADERS: a forged value can
+    # only change the scheme of the requester's own redirect, never the client IP or another request.
+    TRUST_FORWARDED_PROTO: bool = True
 
     # ---- Database ----
     # Supabase: postgresql+psycopg://USER:PASSWORD@HOST:PORT/postgres?sslmode=require
@@ -115,6 +126,16 @@ class Settings(BaseSettings):
     REVENUECAT_TIMEOUT_SECONDS: float = 10.0
     REVENUECAT_MAX_RETRIES: int = Field(default=2, ge=0, le=5)
     REVENUECAT_RETRY_BACKOFF_SECONDS: float = Field(default=0.5, ge=0)
+
+    # ---- Free plan: daily job-application-link limit (Pro = verified app_access entitlement) ----
+    APPLICATION_LINK_DAILY_LIMIT: int = Field(default=5, ge=1, le=1000)
+    APPLICATION_LINK_WINDOW_HOURS: int = Field(default=24, ge=1, le=168)
+    # Withhold external apply links from listings/details for Free users, so the only way to get
+    # one is POST /api/v1/jobs/{job_id}/apply-link (which enforces the limit).
+    HIDE_APPLY_LINKS_FOR_FREE_USERS: bool = True
+    # Remote job listings are a Pro feature: Free users get 403 PRO_FEATURE_REQUIRED when they ask
+    # for remote jobs, and remote listings are removed from every discovery result.
+    REMOTE_JOBS_PRO_ONLY: bool = True
 
     # ---- Storage ----
     STORAGE_BACKEND: Literal["local", "supabase"] = "local"
@@ -324,6 +345,16 @@ class Settings(BaseSettings):
         if raw_reset and raw_reset != self._unquote(raw_reset):
             warnings.append("AUTH_PASSWORD_RESET_REDIRECT_URL is wrapped in quotes: the quotes are ignored; remove them")
         return warnings
+
+    def proxy_config_warnings(self) -> list[str]:
+        """Client-IP configuration risks (logged at startup; never blocks boot)."""
+        if self.is_production and not self.TRUST_PROXY_HEADERS:
+            return [
+                "TRUST_PROXY_HEADERS is false: the client IP is the TCP peer, so behind a reverse proxy all "
+                "clients share one per-IP rate-limit bucket. Verify the proxy's X-Forwarded-For behaviour "
+                "(GET /api/v1/admin/proxy-diagnostics) before enabling it; see docs/PRODUCTION_DEPLOYMENT.md"
+            ]
+        return []
 
     def subscription_config_warnings(self) -> list[str]:
         """Missing billing configuration (logged at startup; never blocks boot)."""

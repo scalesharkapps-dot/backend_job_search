@@ -26,4 +26,9 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD python -c "import os,urllib.request,sys; sys.exit(0 if urllib.request.urlopen(f'http://127.0.0.1:{os.environ.get(\"PORT\",\"8000\")}/health', timeout=4).status == 200 else 1)"
 # No --reload in production. Graceful shutdown on SIGTERM is handled by uvicorn.
-CMD ["sh", "-c", "python -m app.preflight && exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT} --workers ${WEB_CONCURRENCY} --proxy-headers --forwarded-allow-ips='*' --no-server-header --timeout-graceful-shutdown 20"]
+# --no-proxy-headers: uvicorn must not replace the client address with the client-controlled
+# left-most X-Forwarded-For entry. The app derives the client IP itself (app/core/rate_limit.client_ip):
+# the TCP peer by default; X-Forwarded-For only when the deployment sets TRUST_PROXY_HEADERS=true and
+# TRUSTED_PROXY_HOPS after verifying the proxy chain. The image deliberately sets neither.
+# The https scheme (X-Forwarded-Proto) is restored by app.core.middleware.ForwardedProtoMiddleware.
+CMD ["sh", "-c", "python -m app.preflight && exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT} --workers ${WEB_CONCURRENCY} --no-proxy-headers --no-server-header --timeout-graceful-shutdown 20"]

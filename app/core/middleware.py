@@ -108,3 +108,43 @@ class BodySizeLimitMiddleware:
             return message
 
         await self.app(scope, limited_receive, send)
+
+
+class ForwardedProtoMiddleware:
+    """Restore the original request scheme behind a TLS-terminating proxy.
+
+    uvicorn runs with ``--no-proxy-headers`` so it can never take the client address
+    from a client-controlled ``X-Forwarded-For`` entry. That also disables its
+    ``X-Forwarded-Proto`` handling, so redirects (e.g. FastAPI's trailing-slash
+    ``307``) would point to ``http://``. This middleware sets only ``scope["scheme"]``:
+
+    * only when ``TRUST_FORWARDED_PROTO`` is enabled (independent of ``TRUST_PROXY_HEADERS``,
+      so the fail-closed client-IP default does not bring back ``http://`` redirects);
+    * from the RIGHT-most ``X-Forwarded-Proto`` value (the proxy-appended side, same
+      model as the client-IP resolution), across repeated header lines;
+    * only if that value is exactly ``http`` or ``https`` (case-insensitive);
+      otherwise the scheme is left unchanged (never a left-hand, client-side value).
+
+    It never reads ``X-Forwarded-For`` and never changes ``scope["client"]``, so it
+    cannot influence client-IP detection or rate limiting. A forged value can only
+    change the scheme of the requester's own redirect URLs.
+    """
+
+    _ALLOWED = {"http", "https"}
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and get_settings().TRUST_FORWARDED_PROTO:
+            values = [
+                part.strip().lower()
+                for name, raw in scope.get("headers", [])
+                if name == b"x-forwarded-proto"
+                for part in raw.decode("latin-1").split(",")
+                if part.strip()
+            ]
+            if values and values[-1] in self._ALLOWED and values[-1] != scope.get("scheme"):
+                scope = dict(scope)
+                scope["scheme"] = values[-1]
+        await self.app(scope, receive, send)

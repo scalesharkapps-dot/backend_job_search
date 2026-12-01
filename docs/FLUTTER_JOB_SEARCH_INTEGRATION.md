@@ -80,3 +80,35 @@ in the external browser. SharkHire does **not** submit external applications; af
 "Did you apply?" → `POST /applications {"job_id": "<id>"}` to track it.
 
 **SharkHire-posted jobs** (from verified employers) are listed separately: `GET /jobs/sharkhire?q=&location=&remote=`.
+
+## Opening an application link (Free plan: 5 per rolling 24 h)
+Free users (no verified subscription, e.g. during the 3-day trial) receive `job_apply_link: null`, `apply_options: []`
+and `apply_link_locked: true` in search, details, saved jobs and recommendations. Pro users (verified `app_access`
+subscription) receive the links inline as before (`apply_link_locked: false`).
+
+To apply, call `POST /api/v1/jobs/{job_id}/apply-link` with an `Idempotency-Key` header (8–128 chars, `A-Z a-z 0-9 . _ : -`,
+new value per tap, the same value on retries):
+
+* `200` → `data = {job_id, provider, apply_url, apply_options, already_opened, usage: {plan, unlimited, limit, used, remaining, reset_at}}`
+  (`provider` is `jsearch` or `techmap`). The 5 are shared across both providers: 3 JSearch + 2 Techmap = 5 used.
+  Re-opening a job already opened in the last 24 h is free (`already_opened: true`).
+* `429` `DAILY_APPLICATION_LIMIT_REACHED` → message "You've reached your daily limit of 5 job applications. Try again after
+  24 hours or upgrade to Pro for unlimited access.", `data = {code, limit, used, remaining: 0, reset_at, upgrade_available: true}`,
+  `Retry-After` header (seconds).
+* `400 internal_job_no_external_link` (SharkHire jobs: apply in-app), `404 apply_link_unavailable`, `403 subscription_required`.
+
+`GET /api/v1/jobs/application-usage` returns the same `usage` object (for a "3 of 5 left today" indicator).
+Search, job details, saving and tracking applications are never counted.
+
+## Remote jobs are a Pro feature
+Pro = verified `app_access` subscription (or admin). Free users (e.g. during the 3-day trial):
+
+* `remote_jobs_only=true` on `/jobs/search`, `remote=true` on `/jobs/sharkhire` and `/saved-jobs`,
+  `remote_only=true` on `/recommendations/for-me` and `/analyze`, and `remote_preference: "remote_only"` in
+  recommendation preferences return **403**:
+  `{"success": false, "message": "Remote job access is available exclusively to Pro members. Upgrade to Pro to explore remote opportunities.", "data": {"code": "PRO_FEATURE_REQUIRED", "feature": "remote_jobs", "upgrade_available": true}, "error": {"code": "PRO_FEATURE_REQUIRED", ...}}`
+* Remote listings never appear in their search results (any page, cached or live, JSearch and Techmap), SharkHire
+  listings, recommendations, recommendation history or saved jobs; opening a remote job by id (details, apply link,
+  save, track application) also returns this 403. A refused remote job does not use the daily application limit.
+
+Show the remote toggle as a Pro feature (upgrade prompt on tap) for Free users; Pro users use it exactly as before.
