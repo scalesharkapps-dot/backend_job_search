@@ -27,6 +27,7 @@ LOGIN = "/api/v1/auth/login"
 FRONTEND = "https://sharkhire.vercel.app"
 TOKEN_HASH = "pkce_" + "a1b2c3d4" * 6
 STRONG = "Str0ngPassw0rd"
+LANDING_UNUSED = "not configured (web-only; not needed for the mobile deep-link flow)"
 
 
 @pytest.fixture(autouse=True)
@@ -206,8 +207,25 @@ async def test_auth_health_reports_landing(client):
     get_settings().FRONTEND_URL = None
     get_settings().AUTH_EMAIL_REDIRECT_URL = None
     body = (await client.get("/api/v1/health/auth")).json()
-    assert body["email_confirm_landing"] == "missing FRONTEND_URL"
+    assert body["email_confirm_landing"] == LANDING_UNUSED
     assert FRONTEND not in json.dumps(body)
+
+
+async def test_auth_health_mobile_deep_link_setup(client):
+    """Mobile setup (deep link, no FRONTEND_URL): the web landing is reported as not configured
+    and intentionally unused -- never as configured -- and the overall status stays ok."""
+    s = get_settings()
+    s.FRONTEND_URL = None
+    s.AUTH_EMAIL_REDIRECT_URL = "sharkhire://auth/callback"
+    r = await client.get("/api/v1/health/auth")
+    body = r.json()
+    assert r.status_code == 200 and body["status"] == "ok"
+    assert body["email_verification_redirect"] == "configured"
+    assert body["email_confirm_landing"] == LANDING_UNUSED
+    assert body["email_confirm_landing"].startswith("not configured")
+    assert "sharkhire://" not in json.dumps(body)  # values are never reported
+    # The web route itself is still unavailable in this setup (unchanged behaviour).
+    assert (await confirm(client, token_hash=TOKEN_HASH)).status_code == 503
 
 
 # ---------------------------------------------------------------- full flow
