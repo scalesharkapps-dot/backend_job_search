@@ -1,6 +1,9 @@
 # Runtime dependencies (exact pins; verified with pip-audit on 2026-11-15)
 fastapi==0.163.0
 starlette==1.10.0
+# Transitive (FastAPI telemetry). Pinned: opentelemetry-api 1.46.0 changed get_logger() and
+# FastAPI 0.163.0's call raises TypeError -> HTTP 500 on error responses. Upgrade only together with FastAPI.
+opentelemetry-api==1.45.2
 uvicorn[standard]==0.54.0
 pydantic==2.10.4
 pydantic-settings==2.7.1

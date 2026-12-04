@@ -18,6 +18,8 @@ See [ENVIRONMENT_CONFIGURATION.md](ENVIRONMENT_CONFIGURATION.md). Production **m
 `DATABASE_URL`, `APP_SECRET_KEY` (≥32 random chars), `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `STORAGE_BACKEND=supabase`,
 `SUPABASE_SERVICE_ROLE_KEY`, `JSEARCH_API_KEY`, `LOG_JSON=true`. The container refuses to start (exit 1, clear list
 of problems) when these are missing (`python -m app.preflight`).
+Leave `ENABLE_DOCS` unset (or `false`) in production: `/docs`, `/redoc` and `/openapi.json` then return 404.
+Setting `ENABLE_DOCS=true` publishes them and logs a startup warning.
 
 **Auth e-mail flows (required for forgot-password and verification links; the app still starts without them):**
 

@@ -2,7 +2,8 @@
 
 The same REST API serves the Android and iOS Flutter apps (one backend, one contract).
 Full endpoint list: [API_ENDPOINTS.md](API_ENDPOINTS.md). Live schema: `GET /openapi.json`,
-Swagger UI `/docs`, ReDoc `/redoc` (disable with `ENABLE_DOCS=false` if desired).
+Swagger UI `/docs`, ReDoc `/redoc`. Off by default when `APP_ENV=production` (all three, including `/openapi.json`,
+return 404); `ENABLE_DOCS=true` or `false` overrides the default in any environment.
 
 ## Base URL & versioning
 - Production: `https://<your-api-domain>/api/v1` (HTTPS only; the domain is not configured yet).

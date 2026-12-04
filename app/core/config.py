@@ -47,8 +47,9 @@ class Settings(BaseSettings):
     APP_SECRET_KEY: SecretStr = SecretStr(_INSECURE_DEV_SECRET)
     # Comma-separated list. Native Flutter apps do not need CORS; only list web origins.
     CORS_ORIGINS: str = ""
-    # Enable the interactive docs (/docs, /redoc, /openapi.json).
-    ENABLE_DOCS: bool = True
+    # Interactive docs (/docs, /redoc, /openapi.json). Unset: on everywhere except production, where
+    # they are off (they publish the full API surface). An explicit true/false always wins.
+    ENABLE_DOCS: bool | None = None
     # Reject requests whose Content-Length exceeds this many bytes (uploads included).
     MAX_REQUEST_BODY_BYTES: int = 12 * 1024 * 1024
     # Derive the client IP from X-Forwarded-For. Default off (fail closed): the client IP is the TCP
@@ -95,6 +96,11 @@ class Settings(BaseSettings):
     # Deep link used in verification and recovery e-mails (e.g. sharkhire://auth-callback).
     AUTH_EMAIL_REDIRECT_URL: str | None = None
     AUTH_PASSWORD_RESET_REDIRECT_URL: str | None = None
+    # Web frontend origin (e.g. https://sharkhire.vercel.app). GET /api/v1/auth/confirm redirects
+    # there after verifying an e-mail link. Falls back to AUTH_EMAIL_REDIRECT_URL when that is http(s).
+    FRONTEND_URL: str | None = None
+    # Frontend route that shows the verification result (?email_verified=true|false&reason=...).
+    AUTH_EMAIL_VERIFIED_PATH: str = "/login"
     PASSWORD_MIN_LENGTH: int = 8
     # Signup verification e-mails: 1 initial + at most this many successful resends per cycle
     # (persisted in PostgreSQL, see app/services/email_verification.py).
@@ -253,6 +259,7 @@ class Settings(BaseSettings):
 
     @field_validator(
         "REVENUECAT_ALLOW_SANDBOX", "REVENUECAT_SECRET_API_KEY", "REVENUECAT_WEBHOOK_AUTHORIZATION", "TECHMAP_API_KEY",
+        "ENABLE_DOCS",
         mode="before",
     )
     @classmethod
@@ -289,6 +296,12 @@ class Settings(BaseSettings):
         return {r.strip().lower() for r in self.SUBSCRIPTION_EXEMPT_ROLES.split(",") if r.strip()}
 
     @property
+    def docs_enabled(self) -> bool:
+        if self.ENABLE_DOCS is None:
+            return not self.is_production
+        return self.ENABLE_DOCS
+
+    @property
     def revenuecat_allow_sandbox(self) -> bool:
         if self.REVENUECAT_ALLOW_SANDBOX is None:
             return not self.is_production
@@ -320,6 +333,25 @@ class Settings(BaseSettings):
         ``AUTH_PASSWORD_RESET_REDIRECT_URL`` (e.g. ``sharkhire://auth/reset-password``), as configured."""
         return self._unquote(self.AUTH_PASSWORD_RESET_REDIRECT_URL) or None
 
+    @property
+    def email_redirect_url(self) -> str | None:
+        """The ``redirect_to`` for signup-verification e-mails (initial and resent): the app deep link
+        ``AUTH_EMAIL_REDIRECT_URL`` (e.g. ``sharkhire://auth/callback``) without accidental quotes."""
+        return self._unquote(self.AUTH_EMAIL_REDIRECT_URL) or None
+
+    @property
+    def email_verified_redirect_url(self) -> str | None:
+        """Where ``GET /auth/confirm`` sends the browser: ``FRONTEND_URL`` (or an http(s)
+        ``AUTH_EMAIL_REDIRECT_URL``) origin + ``AUTH_EMAIL_VERIFIED_PATH``. Never taken from a request."""
+        from urllib.parse import urlsplit
+
+        base = self._unquote(self.FRONTEND_URL) or self.email_redirect_url or ""
+        parts = urlsplit(base)
+        if parts.scheme not in ("http", "https") or not parts.netloc:
+            return None
+        path = "/" + self._unquote(self.AUTH_EMAIL_VERIFIED_PATH).lstrip("/")
+        return f"{parts.scheme}://{parts.netloc}{path}"
+
     def auth_redirect_warnings(self) -> list[str]:
         """Redirect settings that make Supabase fall back to its Site URL (often localhost:3000).
 
@@ -327,7 +359,7 @@ class Settings(BaseSettings):
         """
         warnings: list[str] = []
         for name, value in (
-            ("AUTH_EMAIL_REDIRECT_URL", (self.AUTH_EMAIL_REDIRECT_URL or "").strip()),
+            ("AUTH_EMAIL_REDIRECT_URL", self.email_redirect_url or ""),
             ("AUTH_PASSWORD_RESET_REDIRECT_URL", self.password_reset_redirect_url or ""),
         ):
             if not value and name == "AUTH_PASSWORD_RESET_REDIRECT_URL":
@@ -341,9 +373,12 @@ class Settings(BaseSettings):
                 warnings.append(f"{name} is not an absolute URL/deep link: Supabase will ignore it")
             elif self.is_production and any(h in value.lower() for h in ("localhost", "127.0.0.1", "0.0.0.0")):  # noqa: S104
                 warnings.append(f"{name} points to a local address in production")
-        raw_reset = (self.AUTH_PASSWORD_RESET_REDIRECT_URL or "").strip()
-        if raw_reset and raw_reset != self._unquote(raw_reset):
-            warnings.append("AUTH_PASSWORD_RESET_REDIRECT_URL is wrapped in quotes: the quotes are ignored; remove them")
+        for name, raw in (
+            ("AUTH_EMAIL_REDIRECT_URL", (self.AUTH_EMAIL_REDIRECT_URL or "").strip()),
+            ("AUTH_PASSWORD_RESET_REDIRECT_URL", (self.AUTH_PASSWORD_RESET_REDIRECT_URL or "").strip()),
+        ):
+            if raw and raw != self._unquote(raw):
+                warnings.append(f"{name} is wrapped in quotes: the quotes are ignored; remove them")
         return warnings
 
     def proxy_config_warnings(self) -> list[str]:
