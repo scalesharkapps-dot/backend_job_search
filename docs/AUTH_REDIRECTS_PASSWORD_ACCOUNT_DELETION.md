@@ -17,6 +17,50 @@ The backend always sends `redirect_to` as a query parameter on `/signup`, `/rese
 `/recover`. Backend changes alone cannot fix the Dashboard settings or direct client calls above, and
 they have not been verified against the live project.
 
+## 1a. Signup verification link for the web app (2026-12-04)
+
+**Problem.** The default "Confirm signup" template links to Supabase `/auth/v1/verify?token=…&redirect_to=https://sharkhire.vercel.app`.
+Supabase verifies the token and redirects to the **site root** with the result only in the URL fragment
+(`#access_token=…&type=signup`, or `#error=access_denied&error_code=otp_expired…`). Verified on the live project:
+an invalid token redirects to `https://sharkhire.vercel.app#error=access_denied&error_code=otp_expired…`, so the
+redirect URL *is* allow-listed. A fragment never reaches a server, and the web app's home page does not read it,
+so the user lands on the homepage with no result.
+
+**Fix (backend).** `GET /api/v1/auth/confirm?token_hash=…&type=signup` verifies the token server-side
+(Supabase `POST /verify`), marks the local user verified, closes the resend cycle, revokes the session Supabase
+created for the link (no token is handed to the browser), and redirects (303) to the web app:
+
+| Result | Redirect |
+|---|---|
+| verified | `{FRONTEND_URL}{AUTH_EMAIL_VERIFIED_PATH}?email_verified=true` |
+| expired, already used or unknown link | `…?email_verified=false&reason=link_expired` |
+| missing/malformed link | `…?email_verified=false&reason=invalid_link` |
+| Supabase rate limit | `…?email_verified=false&reason=too_many_attempts` |
+| Supabase outage | `…?email_verified=false&reason=server_error` |
+
+The target comes only from configuration (`FRONTEND_URL`, falling back to an http(s) `AUTH_EMAIL_REDIRECT_URL`;
+origin only) — request parameters such as `redirect_to` are ignored, so there is no open redirect. When neither is
+set the route returns `503 email_verification_not_configured`. `GET /api/v1/health/auth` reports
+`email_confirm_landing`.
+
+**Required Supabase change (Dashboard -> Authentication -> Email Templates -> Confirm signup).** Replace the link
+`{{ .ConfirmationURL }}` with:
+```
+https://backend-job-search.onrender.com/api/v1/auth/confirm?token_hash={{ .TokenHash }}&type=signup
+```
+Keep the subject, sender and the rest of the branded HTML unchanged. This template is also used for resent signup
+e-mails. Note: this replaces the `sharkhire://` deep-link flow for signup confirmation; mobile users opening the link
+land on the web app's login page.
+
+**Frontend contract.** On `AUTH_EMAIL_VERIFIED_PATH` (default `/login`) read `email_verified` / `reason` from the
+query string: `true` -> "Your email is verified. Please sign in."; `link_expired` -> "This link has expired or was
+already used. If you already verified, sign in; otherwise request a new email."; others -> a generic error with a
+resend option. Remove the query string afterwards.
+
+**Link scanners.** Like Supabase's own `/verify` link, the landing route acts on a GET. Mail security scanners that
+pre-fetch links (e.g. Microsoft Safe Links) could use the one-time token before the user clicks; the user then sees
+`link_expired` and can request a resend.
+
 ## 2. Endpoints (all under `/api/v1/auth`, standard envelope)
 
 ### `POST /verify-email` (no auth)

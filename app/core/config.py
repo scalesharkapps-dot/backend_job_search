@@ -96,6 +96,11 @@ class Settings(BaseSettings):
     # Deep link used in verification and recovery e-mails (e.g. sharkhire://auth-callback).
     AUTH_EMAIL_REDIRECT_URL: str | None = None
     AUTH_PASSWORD_RESET_REDIRECT_URL: str | None = None
+    # Web frontend origin (e.g. https://sharkhire.vercel.app). GET /api/v1/auth/confirm redirects
+    # there after verifying an e-mail link. Falls back to AUTH_EMAIL_REDIRECT_URL when that is http(s).
+    FRONTEND_URL: str | None = None
+    # Frontend route that shows the verification result (?email_verified=true|false&reason=...).
+    AUTH_EMAIL_VERIFIED_PATH: str = "/login"
     PASSWORD_MIN_LENGTH: int = 8
     # Signup verification e-mails: 1 initial + at most this many successful resends per cycle
     # (persisted in PostgreSQL, see app/services/email_verification.py).
@@ -333,6 +338,19 @@ class Settings(BaseSettings):
         """The ``redirect_to`` for signup-verification e-mails (initial and resent): the app deep link
         ``AUTH_EMAIL_REDIRECT_URL`` (e.g. ``sharkhire://auth/callback``) without accidental quotes."""
         return self._unquote(self.AUTH_EMAIL_REDIRECT_URL) or None
+
+    @property
+    def email_verified_redirect_url(self) -> str | None:
+        """Where ``GET /auth/confirm`` sends the browser: ``FRONTEND_URL`` (or an http(s)
+        ``AUTH_EMAIL_REDIRECT_URL``) origin + ``AUTH_EMAIL_VERIFIED_PATH``. Never taken from a request."""
+        from urllib.parse import urlsplit
+
+        base = self._unquote(self.FRONTEND_URL) or self.email_redirect_url or ""
+        parts = urlsplit(base)
+        if parts.scheme not in ("http", "https") or not parts.netloc:
+            return None
+        path = "/" + self._unquote(self.AUTH_EMAIL_VERIFIED_PATH).lstrip("/")
+        return f"{parts.scheme}://{parts.netloc}{path}"
 
     def auth_redirect_warnings(self) -> list[str]:
         """Redirect settings that make Supabase fall back to its Site URL (often localhost:3000).

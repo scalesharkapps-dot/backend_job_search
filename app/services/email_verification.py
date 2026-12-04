@@ -314,6 +314,11 @@ async def _send_reserved(
 
 
 # --------------------------------------------------------------------------- public API
+async def mark_email_verified(db: AsyncSession, email: str) -> None:
+    """Close the resend cycle for an address whose verification link was just confirmed."""
+    await _mark_verified(db, normalize_email(email))
+
+
 async def resend_verification(
     db: AsyncSession, email: str, send: Callable[[], Awaitable[Any]]
 ) -> ResendResult:

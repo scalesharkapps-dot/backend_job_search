@@ -6,8 +6,10 @@ import hashlib
 import logging
 import time
 from typing import Annotated, Any
+from urllib.parse import urlencode
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import RedirectResponse
 from fastapi.security import HTTPAuthorizationCredentials
 
 from app.api.deps import AuthContext, CurrentUser, DBSession, bearer_scheme, get_auth_context
@@ -17,6 +19,7 @@ from app.core.exceptions import (
     AuthenticationError,
     BadRequestError,
     ExternalServiceError,
+    NotConfiguredError,
     PermissionDeniedError,
     RateLimitedError,
     ValidationAppError,
@@ -399,6 +402,88 @@ async def verify_email(body: VerifyEmailRequest, db: DBSession, auth: Auth) -> d
     payload = await auth.verify_email_token_hash(body.token_hash, body.type)
     session = await _session_from_payload(db, payload)
     return ok(session, "Email address verified")
+
+
+# reason values the frontend can map to a message (never contains tokens or addresses).
+_CONFIRM_REASONS = {"invalid_link", "link_expired", "too_many_attempts", "server_error"}
+
+
+def _confirm_redirect(target: str, verified: bool, reason: str | None = None) -> RedirectResponse:
+    params = {"email_verified": "true" if verified else "false"}
+    if reason:
+        params["reason"] = reason if reason in _CONFIRM_REASONS else "server_error"
+    response = RedirectResponse(f"{target}?{urlencode(params)}", status_code=303)
+    # The request URL carries a one-time token: keep it out of caches and Referer headers.
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+@router.get(
+    "/confirm",
+    status_code=303,
+    response_class=RedirectResponse,
+    dependencies=[Depends(rate_limit("auth_verify", "RATE_LIMIT_AUTH_PER_MINUTE"))],
+    summary="E-mail link landing: verify a signup e-mail and redirect to the web app",
+    responses={303: {"description": "Redirect to FRONTEND_URL + AUTH_EMAIL_VERIFIED_PATH with the result"}},
+)
+async def confirm_email_link(
+    db: DBSession,
+    auth: Auth,
+    token_hash: Annotated[str | None, Query(max_length=512)] = None,
+    type: Annotated[str, Query(max_length=16)] = "email",  # Supabase's query parameter name
+) -> RedirectResponse:
+    """Target of the "Confirm signup" e-mail template::
+
+        {API}/api/v1/auth/confirm?token_hash={{ .TokenHash }}&type=signup
+
+    Verifies the one-time token server-side (Supabase ``POST /verify``), marks the account
+    verified and closes its resend cycle, then redirects (303) to the web app:
+
+    * success: ``{FRONTEND_URL}{AUTH_EMAIL_VERIFIED_PATH}?email_verified=true``
+    * failure: ``...?email_verified=false&reason=link_expired|invalid_link|too_many_attempts|server_error``
+      (``link_expired`` covers expired, already used and unknown links -- Supabase does not distinguish them).
+
+    No session or token is passed to the browser: the user signs in normally afterwards.
+    The redirect target comes only from configuration (no open redirect).
+    """
+    target = get_settings().email_verified_redirect_url
+    if not target:
+        logger.error("GET /auth/confirm: FRONTEND_URL (or an http(s) AUTH_EMAIL_REDIRECT_URL) is not set")
+        raise NotConfiguredError(
+            "Email verification is temporarily unavailable.", code="email_verification_not_configured"
+        )
+    if not token_hash or len(token_hash) < 8 or type not in ("signup", "email"):
+        return _confirm_redirect(target, False, "invalid_link")
+    try:
+        payload = await auth.verify_email_token_hash(token_hash, type)
+    except AuthenticationError:
+        logger.info("E-mail confirmation link rejected (expired, used or invalid)")
+        return _confirm_redirect(target, False, "link_expired")
+    except RateLimitedError:
+        return _confirm_redirect(target, False, "too_many_attempts")
+    except AppError as exc:
+        logger.warning("E-mail confirmation failed: %s", exc.code)
+        return _confirm_redirect(target, False, "server_error")
+
+    user_payload = payload.get("user")
+    if isinstance(user_payload, dict) and user_payload.get("id"):
+        try:
+            identity = user_from_supabase_payload(user_payload)
+            await sync_user(db, **identity)
+            if identity.get("email"):
+                await email_verification.mark_email_verified(db, identity["email"])
+        except Exception:  # Supabase already confirmed the address; local state syncs on first sign-in
+            await db.rollback()
+            logger.warning("E-mail confirmed but the local user could not be updated")
+    if payload.get("access_token"):
+        # Not handed to the browser: revoke the session Supabase created for the link.
+        try:
+            await auth.sign_out(payload["access_token"])
+        except AppError:
+            logger.info("Could not revoke the e-mail confirmation session (it expires on its own)")
+    logger.info("E-mail address confirmed via link")
+    return _confirm_redirect(target, True)
 
 
 @router.post(
