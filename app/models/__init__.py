@@ -17,6 +17,7 @@ from app.models.employer import (
     Report,
 )
 from app.models.job import Job, JobSearchCache, JobSource
+from app.models.pro_test_access import ProTestAccess
 from app.models.profile import CVExtractedData, UserCV, UserProfile
 from app.models.recommendation import (
     JobRecommendation,
@@ -47,6 +48,7 @@ __all__ = [
     "JobSearchCache",
     "JobSource",
     "PaymentHistory",
+    "ProTestAccess",
     "Report",
     "SavedJob",
     "Subscription",

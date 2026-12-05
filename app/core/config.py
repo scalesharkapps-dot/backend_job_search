@@ -133,7 +133,9 @@ class Settings(BaseSettings):
     REVENUECAT_MAX_RETRIES: int = Field(default=2, ge=0, le=5)
     REVENUECAT_RETRY_BACKOFF_SECONDS: float = Field(default=0.5, ge=0)
 
-    # ---- Free plan: daily job-application-link limit (Pro = verified app_access entitlement) ----
+    # ---- Free plan: daily job-application-link limit ----
+    # Pro (unlimited) = AccessDecision.is_pro: verified app_access entitlement, staff role or active
+    # Pro test access.
     APPLICATION_LINK_DAILY_LIMIT: int = Field(default=5, ge=1, le=1000)
     APPLICATION_LINK_WINDOW_HOURS: int = Field(default=24, ge=1, le=168)
     # Withhold external apply links from listings/details for Free users, so the only way to get
@@ -142,6 +144,17 @@ class Settings(BaseSettings):
     # Remote job listings are a Pro feature: Free users get 403 PRO_FEATURE_REQUIRED when they ask
     # for remote jobs, and remote listings are removed from every discovery result.
     REMOTE_JOBS_PRO_ONLY: bool = True
+
+    # ---- Temporary Pro TESTING access (no payment; remove once store billing is live) ----
+    # When true, an authenticated user who submits PRO_TEST_ACCESS_KEY to
+    # POST /api/v1/pro-test-access/activate gets Pro features. False (default): activation is
+    # refused and every existing test grant is ignored immediately (rows are kept, not used).
+    PRO_TEST_ACCESS_ENABLED: bool = False
+    # Server-side secret, configured privately (never in source, .env.example or responses/logs).
+    # Activation is refused (503) while it is unset or shorter than PRO_TEST_ACCESS_KEY_MIN_LENGTH.
+    PRO_TEST_ACCESS_KEY: SecretStr | None = None
+    # A test grant lasts this many days from activation; 0 = until revoked or the flag is off.
+    PRO_TEST_ACCESS_DURATION_DAYS: int = Field(default=30, ge=0, le=365)
 
     # ---- Storage ----
     STORAGE_BACKEND: Literal["local", "supabase"] = "local"
@@ -259,6 +272,7 @@ class Settings(BaseSettings):
 
     @field_validator(
         "REVENUECAT_ALLOW_SANDBOX", "REVENUECAT_SECRET_API_KEY", "REVENUECAT_WEBHOOK_AUTHORIZATION", "TECHMAP_API_KEY",
+        "PRO_TEST_ACCESS_KEY",
         "ENABLE_DOCS",
         mode="before",
     )
@@ -390,6 +404,21 @@ class Settings(BaseSettings):
                 "(GET /api/v1/admin/proxy-diagnostics) before enabling it; see docs/PRODUCTION_DEPLOYMENT.md"
             ]
         return []
+
+    def pro_test_access_warnings(self) -> list[str]:
+        """Pro testing-access configuration risks (names only; logged at startup; never blocks boot)."""
+        if not self.PRO_TEST_ACCESS_ENABLED:
+            return []
+        from app.services.pro_access import PRO_TEST_ACCESS_KEY_MIN_LENGTH
+
+        key = self.PRO_TEST_ACCESS_KEY.get_secret_value().strip() if self.PRO_TEST_ACCESS_KEY else ""
+        warnings = ["PRO_TEST_ACCESS_ENABLED is true: Pro features can be unlocked without payment"]
+        if len(key) < PRO_TEST_ACCESS_KEY_MIN_LENGTH:
+            warnings.append(
+                f"PRO_TEST_ACCESS_KEY is unset or shorter than {PRO_TEST_ACCESS_KEY_MIN_LENGTH} characters: "
+                "activation returns 503 pro_test_access_not_configured"
+            )
+        return warnings
 
     def subscription_config_warnings(self) -> list[str]:
         """Missing billing configuration (logged at startup; never blocks boot)."""

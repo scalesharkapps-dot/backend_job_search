@@ -30,8 +30,10 @@ from app.schemas.employer import (
     VerificationRequestOut,
 )
 from app.schemas.job import job_detail
+from app.schemas.pro_access import ProTestAccessOut
 from app.services import admin_service as admin
 from app.services import employer_service as es
+from app.services import pro_access
 from app.services.supabase_auth import SupabaseAuthClient, get_supabase_auth
 
 router = APIRouter(
@@ -103,6 +105,26 @@ async def user_status(user_id: uuid.UUID, body: AdminUserStatusUpdate, actor: Ad
     server-side service-role key)."""
     user, provider = await admin.set_user_status(db, actor, user_id, body.is_active, body.reason, auth)
     return ok({**_user(user), "auth_provider_updated": provider}, "User status updated")
+
+
+@router.get("/users/{user_id}/pro-test-access", response_model=ApiResponse[ProTestAccessOut],
+            summary="A user's Pro test access")
+async def get_pro_test_access(user_id: uuid.UUID, _: Admin, db: DBSession) -> dict[str, Any]:
+    await admin.get_user(db, user_id)  # 404 for unknown users
+    return ok((await pro_access.get_state(db, user_id)).as_dict())
+
+
+@router.delete("/users/{user_id}/pro-test-access", response_model=ApiResponse[ProTestAccessOut],
+               summary="Revoke a user's Pro test access")
+async def revoke_pro_test_access(
+    user_id: uuid.UUID, actor: Admin, db: DBSession,
+    block_reactivation: Annotated[bool, Query(description="Also refuse future activations with the key")] = True,
+) -> dict[str, Any]:
+    """Takes effect on the user's next request. With `block_reactivation=true` (default) the
+    account cannot re-activate with the key; call again with `false` to lift the block. Audited."""
+    await admin.get_user(db, user_id)
+    state = await pro_access.revoke(db, user_id, actor_id=actor.id, by_admin=True, block_reactivation=block_reactivation)
+    return ok(state.as_dict(), "Pro test access revoked")
 
 
 @router.patch("/users/{user_id}/role", response_model=ApiResponse[dict[str, Any]], summary="Change a user's role")

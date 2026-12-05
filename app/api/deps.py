@@ -116,14 +116,18 @@ async def require_app_access(
     db: DBSession,
     client: Annotated[RevenueCatClient, Depends(get_revenuecat_client)],
 ) -> User:
-    """Paywall for the whole app: an active 3-day trial or a verified ``app_access`` entitlement.
+    """Paywall for the whole app and the single place that publishes the Pro answer.
 
-    Decided only from server-side data (trial table + RevenueCat-verified subscription
-    rows). Raises ``403 subscription_required`` with the reason in ``data``/``details``.
+    Access is allowed for an active 3-day trial or for Pro (``AccessDecision.is_pro``): a verified
+    ``app_access`` entitlement, an exempt staff role, or active Pro test access. Decided only from
+    server-side data (trial table, RevenueCat-verified subscription rows, ``pro_test_access``
+    table). Raises ``403 subscription_required`` with the reason in ``data``/``details``.
     """
     decision = await evaluate_access(db, user, client)
-    # Pro (unlimited application links) = verified entitlement or exempt staff role. Never from the client.
-    unlimited = decision.entitlement_active or decision.access_status == "exempt"
+    # Pro = verified entitlement, exempt staff role or active Pro test access (AccessDecision.is_pro,
+    # the one central check). Never from the client. Every Pro-only feature reads it from here.
+    unlimited = decision.is_pro
+    request.state.pro_source = decision.pro_source
     request.state.application_links_unlimited = unlimited
     set_apply_links_visible(unlimited or not get_settings().HIDE_APPLY_LINKS_FOR_FREE_USERS)
     set_pro_for_request(unlimited)

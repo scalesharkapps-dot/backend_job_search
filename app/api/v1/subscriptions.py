@@ -59,6 +59,8 @@ def _status_payload(decision: subs.AccessDecision) -> dict[str, Any]:
         "current_period_end": sub.current_period_end if sub else None,
         "will_renew": sub.will_renew if sub else None,
         "entitlement_active": decision.entitlement_active,
+        "is_pro": decision.is_pro,
+        "pro_source": decision.pro_source,
         "environment": sub.environment if sub else None,
         "last_verified_at": sub.last_synced_at if sub else None,
     }

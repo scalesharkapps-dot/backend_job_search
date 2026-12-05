@@ -17,6 +17,7 @@ AccessStatus = Literal[
     "subscription_expired",
     "payment_required",
     "exempt",
+    "pro_test_access",  # temporary Pro testing access (no payment); see app.services.pro_access
 ]
 
 
@@ -35,6 +36,10 @@ class SubscriptionStatusOut(BaseModel):
     current_period_end: datetime | None = None
     will_renew: bool | None = None
     entitlement_active: bool = False
+    is_pro: bool = Field(default=False, description="Pro features unlocked (paid entitlement, staff or Pro test access)")
+    pro_source: str | None = Field(
+        default=None, description="subscription | staff | test_access | null (Free). test_access is temporary testing access"
+    )
     environment: str | None = None
     last_verified_at: datetime | None = Field(default=None, description="Last RevenueCat API confirmation")
 

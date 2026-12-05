@@ -12,6 +12,7 @@ from app.api.v1 import (
     files,
     health,
     jobs,
+    pro_test_access,
     profile,
     recommendations,
     reports,
@@ -32,6 +33,7 @@ PAID = [Depends(require_app_access)]
 api_router.include_router(health.router)
 api_router.include_router(auth.router)
 api_router.include_router(subscriptions.router)
+api_router.include_router(pro_test_access.router)  # temporary Pro testing access (signed-in users)
 api_router.include_router(reports.router)  # abuse reports / support stay open
 api_router.include_router(files.router)  # short-lived signed links minted by protected routes
 api_router.include_router(admin_routes.router)  # admin-only; admins are exempt anyway

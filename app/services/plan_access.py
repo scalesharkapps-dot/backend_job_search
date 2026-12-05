@@ -1,7 +1,9 @@
-"""Pro-only features, decided from the verified subscription (never from the client).
+"""Pro-only features, decided from server-side state (never from the client).
 
-``require_app_access`` evaluates RevenueCat-verified state once per request and calls
-``set_pro_for_request``. Pro = active ``app_access`` entitlement or an exempt staff role.
+``require_app_access`` evaluates server-side state once per request and calls
+``set_pro_for_request`` with ``AccessDecision.is_pro`` (the central check, see
+``app.services.pro_access``): Pro = verified ``app_access`` entitlement, an exempt staff role,
+or active temporary Pro test access.
 Outside user requests (admin tooling, scripts) nothing is set and nothing is restricted.
 
 Remote jobs (``REMOTE_JOBS_PRO_ONLY``): Free users get ``403 PRO_FEATURE_REQUIRED`` when
