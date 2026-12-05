@@ -215,7 +215,8 @@ async def open_apply_link(
     across JSearch and Techmap (e.g. 3 JSearch + 2 Techmap = 5 used);
     re-opening a job already opened in the window is free. Over the limit -> 429
     `DAILY_APPLICATION_LIMIT_REACHED` with `limit/used/remaining/reset_at/upgrade_available`.
-    Pro (verified subscription): unlimited. Search, listings and job details are never counted.
+    Pro (central check `AccessDecision.is_pro`: verified subscription, staff role or active Pro test
+    access): unlimited. Search, listings and job details are never counted.
     """
     job = await job_service.get_job(db, job_id)
     if job.source not in EXTERNAL_SOURCES:

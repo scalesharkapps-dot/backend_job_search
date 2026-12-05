@@ -45,6 +45,7 @@ from app.models.subscription import (
     TransactionStatus,
 )
 from app.models.user import User
+from app.services import pro_access
 from app.services.billing import trial as trial_service
 from app.services.billing.revenuecat import (
     CustomerInfo,
@@ -485,6 +486,24 @@ class AccessDecision:
     trial: trial_service.TrialState | None
     subscription: Subscription | None
     entitlement_active: bool
+    # Temporary Pro testing access (app.services.pro_access). Never set from a subscription.
+    pro_test_access: bool = False
+
+    @property
+    def pro_source(self) -> str | None:
+        """Why this account has Pro: ``subscription`` | ``staff`` | ``test_access`` | None (Free)."""
+        if self.access_status == "exempt":
+            return "staff"
+        if self.entitlement_active:
+            return "subscription"
+        if self.pro_test_access:
+            return "test_access"
+        return None
+
+    @property
+    def is_pro(self) -> bool:
+        """The single Pro answer used by every Pro-only feature (see app.services.pro_access)."""
+        return self.pro_source is not None
 
     def summary(self) -> dict[str, Any]:
         sub = self.subscription
@@ -545,6 +564,7 @@ async def evaluate_access(
 
     primary = _primary(rows, now)
     entitled = primary is not None and grants_access(primary, now)
+    pro_test = await pro_access.has_active_test_access(db, user.id)
 
     if user.role.value in settings.subscription_exempt_roles:
         status, allowed = "exempt", True
@@ -557,6 +577,8 @@ async def evaluate_access(
             status = "subscription_cancelled_but_active"
         else:
             status = "subscription_active"
+    elif pro_test:
+        status, allowed = "pro_test_access", True
     elif trial.active:
         status, allowed = "trial_active", True
     elif primary is not None:
@@ -568,7 +590,7 @@ async def evaluate_access(
 
     if not settings.SUBSCRIPTION_ENFORCEMENT_ENABLED:
         allowed = True
-    return AccessDecision(user.id, allowed, status, trial, primary, entitled)
+    return AccessDecision(user.id, allowed, status, trial, primary, entitled, pro_test_access=pro_test)
 
 
 async def reconcile_flagged(db: AsyncSession, client: RevenueCatClient, *, limit: int = 200) -> dict[str, int]:

@@ -89,6 +89,7 @@ alembic downgrade 0009      # drops the four tables (data loss: billing history)
 | verified `app_access` entitlement, renewing | allow | `subscription_active` |
 | entitlement valid, auto-renew off / paused | allow until `expiration_at` | `subscription_cancelled_but_active` |
 | billing issue, still inside grace period | allow | `billing_issue` |
+| active Pro test access while `PRO_TEST_ACCESS_ENABLED=true` (temporary, no payment; see `docs/PRO_FEATURES.md`) | allow | `pro_test_access` |
 | trial not yet ended | allow | `trial_active` |
 | billing issue, grace over | **block** | `billing_issue` |
 | subscription expired / refunded / revoked / transferred away | **block** | `subscription_expired` |

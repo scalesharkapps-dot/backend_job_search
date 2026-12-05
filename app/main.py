@@ -72,6 +72,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         logger.warning("Auth e-mail configuration: %s", warning)
     for warning in settings.proxy_config_warnings():
         logger.warning("Proxy configuration: %s", warning)
+    for warning in settings.pro_test_access_warnings():
+        logger.warning("Pro test access: %s", warning)
     for warning in settings.subscription_config_warnings():
         # Names only, never values. Missing billing config fails closed (no access is granted).
         logger.warning("Subscription configuration: %s", warning)
