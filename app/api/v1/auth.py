@@ -424,8 +424,9 @@ def _confirm_redirect(target: str, verified: bool, reason: str | None = None) ->
     status_code=303,
     response_class=RedirectResponse,
     dependencies=[Depends(rate_limit("auth_verify", "RATE_LIMIT_AUTH_PER_MINUTE"))],
-    summary="E-mail link landing: verify a signup e-mail and redirect to the web app",
-    responses={303: {"description": "Redirect to FRONTEND_URL + AUTH_EMAIL_VERIFIED_PATH with the result"}},
+    summary="E-mail link landing: verify a signup e-mail and redirect to the app",
+    responses={303: {"description": "Redirect to the app deep link AUTH_EMAIL_REDIRECT_URL (or the web "
+                                    "landing FRONTEND_URL + AUTH_EMAIL_VERIFIED_PATH) with the result"}},
 )
 async def confirm_email_link(
     db: DBSession,
@@ -438,18 +439,25 @@ async def confirm_email_link(
         {API}/api/v1/auth/confirm?token_hash={{ .TokenHash }}&type=signup
 
     Verifies the one-time token server-side (Supabase ``POST /verify``), marks the account
-    verified and closes its resend cycle, then redirects (303) to the web app:
+    verified and closes its resend cycle, then redirects (303) to:
 
-    * success: ``{FRONTEND_URL}{AUTH_EMAIL_VERIFIED_PATH}?email_verified=true``
-    * failure: ``...?email_verified=false&reason=link_expired|invalid_link|too_many_attempts|server_error``
-      (``link_expired`` covers expired, already used and unknown links -- Supabase does not distinguish them).
+    * the mobile app deep link ``AUTH_EMAIL_REDIRECT_URL`` (e.g. ``sharkhire://auth/callback``) when
+      ``FRONTEND_URL`` is not set (the mobile setup; no web page involved), or
+    * the web landing ``{FRONTEND_URL}{AUTH_EMAIL_VERIFIED_PATH}`` when ``FRONTEND_URL`` is set.
 
-    No session or token is passed to the browser: the user signs in normally afterwards.
-    The redirect target comes only from configuration (no open redirect).
+    Result: ``?email_verified=true``, or ``?email_verified=false&reason=link_expired|invalid_link|
+    too_many_attempts|server_error`` (``link_expired`` covers expired, already used and unknown links --
+    Supabase does not distinguish them).
+
+    No session or token is passed to the browser or the app: the user signs in normally afterwards.
+    The redirect target comes only from configuration, never from the request (no open redirect).
     """
-    target = get_settings().email_verified_redirect_url
+    target = get_settings().email_confirm_redirect_url
     if not target:
-        logger.error("GET /auth/confirm: FRONTEND_URL (or an http(s) AUTH_EMAIL_REDIRECT_URL) is not set")
+        logger.error(
+            "GET /auth/confirm has no redirect target: set AUTH_EMAIL_REDIRECT_URL to the app deep link "
+            "(e.g. sharkhire://auth/callback) or FRONTEND_URL for a web landing"
+        )
         raise NotConfiguredError(
             "Email verification is temporarily unavailable.", code="email_verification_not_configured"
         )

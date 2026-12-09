@@ -142,14 +142,15 @@ async def auth_config_health() -> JSONResponse:
         "configured" if s.supabase_url and s.SUPABASE_ANON_KEY else "missing SUPABASE_URL or SUPABASE_ANON_KEY"
     )
     email_redirect = "configured" if s.email_redirect_url else "missing AUTH_EMAIL_REDIRECT_URL"
-    # GET /auth/confirm is the optional *web* landing (needs FRONTEND_URL or an http(s)
-    # AUTH_EMAIL_REDIRECT_URL). The mobile flow uses Supabase's own link and the deep link instead,
-    # so "not configured" is the expected state there, not an error (it never affects "status").
-    confirm_landing = (
-        "configured"
-        if s.email_verified_redirect_url
-        else "not configured (web-only; not needed for the mobile deep-link flow)"
-    )
+    # Where GET /auth/confirm redirects after verifying a link: the web landing (FRONTEND_URL or an
+    # http(s) AUTH_EMAIL_REDIRECT_URL) or, without one, the app deep link AUTH_EMAIL_REDIRECT_URL.
+    # Only needed when the e-mail template links to /auth/confirm, so it never affects "status".
+    if s.email_verified_redirect_url:
+        confirm_landing = "configured"
+    elif s.email_confirm_deep_link:
+        confirm_landing = "configured (app deep link)"
+    else:
+        confirm_landing = "not configured (set AUTH_EMAIL_REDIRECT_URL to the app deep link)"
     healthy = reset_status == "configured" and supabase_auth == "configured"
     return JSONResponse(
         status_code=200 if healthy else 503,

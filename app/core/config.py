@@ -18,6 +18,14 @@ Environment = Literal["development", "testing", "staging", "production"]
 _INSECURE_DEV_SECRET = "dev-insecure-secret-change-me-0123456789abcdef"
 
 
+# URL schemes never accepted as an app deep link for GET /auth/confirm: web schemes are handled
+# separately, the rest would run script, read local data or hand off to the browser/OS.
+_NON_APP_REDIRECT_SCHEMES = frozenset({
+    "http", "https", "javascript", "vbscript", "data", "file", "blob", "about", "filesystem",
+    "ftp", "ws", "wss", "intent", "chrome", "view-source", "content", "mailto", "tel", "sms",
+})
+
+
 class Settings(BaseSettings):
     """Typed application settings.
 
@@ -366,6 +374,44 @@ class Settings(BaseSettings):
         path = "/" + self._unquote(self.AUTH_EMAIL_VERIFIED_PATH).lstrip("/")
         return f"{parts.scheme}://{parts.netloc}{path}"
 
+    @staticmethod
+    def _app_deep_link(value: str | None) -> str | None:
+        """``value`` as a safe mobile-app deep link (``scheme://host/path``), else None.
+
+        Accepts only a custom URL scheme (e.g. ``sharkhire``): never http(s) (handled as a web
+        target) and never schemes a browser would execute or read locally (``javascript:``,
+        ``data:``, ``file:`` ...). Query and fragment are dropped: the result is added by the caller.
+        """
+        import re
+        from urllib.parse import urlsplit
+
+        if not value or any(ch.isspace() or ord(ch) < 32 for ch in value):
+            return None
+        parts = urlsplit(value)
+        scheme = parts.scheme.lower()
+        if (
+            not re.fullmatch(r"[a-z][a-z0-9+.-]{1,31}", scheme)
+            or scheme in _NON_APP_REDIRECT_SCHEMES
+            or "://" not in value
+            or not (parts.netloc or parts.path.strip("/"))
+        ):
+            return None
+        return f"{scheme}://{parts.netloc}{parts.path}"
+
+    @property
+    def email_confirm_deep_link(self) -> str | None:
+        """``AUTH_EMAIL_REDIRECT_URL`` when it is a valid app deep link (e.g. ``sharkhire://auth/callback``)."""
+        return self._app_deep_link(self.email_redirect_url)
+
+    @property
+    def email_confirm_redirect_url(self) -> str | None:
+        """Where ``GET /auth/confirm`` redirects after verifying a link. Only from configuration:
+
+        1. the web landing (``FRONTEND_URL``, or an http(s) ``AUTH_EMAIL_REDIRECT_URL``) when set;
+        2. otherwise the mobile app deep link ``AUTH_EMAIL_REDIRECT_URL`` (no ``FRONTEND_URL`` needed).
+        """
+        return self.email_verified_redirect_url or self.email_confirm_deep_link
+
     def auth_redirect_warnings(self) -> list[str]:
         """Redirect settings that make Supabase fall back to its Site URL (often localhost:3000).
 
@@ -387,6 +433,11 @@ class Settings(BaseSettings):
                 warnings.append(f"{name} is not an absolute URL/deep link: Supabase will ignore it")
             elif self.is_production and any(h in value.lower() for h in ("localhost", "127.0.0.1", "0.0.0.0")):  # noqa: S104
                 warnings.append(f"{name} points to a local address in production")
+        if self.email_redirect_url and "://" in self.email_redirect_url and not self.email_confirm_redirect_url:
+            warnings.append(
+                "AUTH_EMAIL_REDIRECT_URL is neither an http(s) URL nor a valid app deep link: "
+                "GET /api/v1/auth/confirm returns 503 email_verification_not_configured"
+            )
         for name, raw in (
             ("AUTH_EMAIL_REDIRECT_URL", (self.AUTH_EMAIL_REDIRECT_URL or "").strip()),
             ("AUTH_PASSWORD_RESET_REDIRECT_URL", (self.AUTH_PASSWORD_RESET_REDIRECT_URL or "").strip()),

@@ -19,36 +19,58 @@ they have not been verified against the live project.
 
 ## 1a. Mobile app configuration (SharkHire Flutter app -- the default)
 
-SharkHire is a Flutter Android/iOS app. Its e-mail flows use Supabase's own links and the app deep links;
-`FRONTEND_URL` and `GET /api/v1/auth/confirm` (section 1b) are **not** used.
+SharkHire is a Flutter Android/iOS app. Its e-mail flows end in the app deep links; `FRONTEND_URL` is **not**
+used. The "Confirm signup" template can use either link below; both work without `FRONTEND_URL`.
 
 | Where | Setting |
 |---|---|
 | Render | `AUTH_EMAIL_REDIRECT_URL=sharkhire://auth/callback` (no quotes) |
 | Render | `AUTH_PASSWORD_RESET_REDIRECT_URL=sharkhire://auth/reset-password` (no quotes) |
 | Render | `FRONTEND_URL` and `AUTH_EMAIL_VERIFIED_PATH`: leave unset (web flow only) |
-| Supabase -> Email Templates -> Confirm signup / Reset password | keep the default `{{ .ConfirmationURL }}` link |
+| Supabase -> Email Templates -> Reset password | keep the default `{{ .ConfirmationURL }}` link |
+| Supabase -> Email Templates -> Confirm signup | option A: default `{{ .ConfirmationURL }}`; option B: the backend link below |
 | Supabase -> URL Configuration -> Redirect URLs | `sharkhire://auth/callback` and `sharkhire://auth/reset-password` (or `sharkhire://**`) |
 | Supabase -> URL Configuration -> Site URL | not `http://localhost:3000` (fallback for every link) |
 | Flutter app | registers both deep links (AndroidManifest intent filter, iOS URL types) and calls the backend, never Supabase directly, for signup/resend/recovery |
 
-Flow: the backend sends `redirect_to` = the deep link on `/signup`, `/resend` and `/recover`. The e-mail link opens
-Supabase `/auth/v1/verify`, which redirects to the deep link with the result in the URL fragment
-(`#access_token=…&type=signup|recovery`, or `#error=access_denied&error_code=otp_expired…`). The local
-`email_verified` flag is synced from Supabase on the next `POST /auth/login`; password recovery continues with
-`POST /auth/reset-password` (section 2).
+The backend sends `redirect_to` = the deep link on `/signup`, `/resend` and `/recover`.
+
+**Option A -- Supabase link (`{{ .ConfirmationURL }}`).** The e-mail link opens Supabase `/auth/v1/verify`, which
+redirects to the deep link with the result in the URL fragment (`#access_token=…&type=signup|recovery`, or
+`#error=access_denied&error_code=otp_expired…`). The local `email_verified` flag is synced from Supabase on the next
+`POST /auth/login`. Needs the deep link in Supabase's Redirect URLs.
+
+**Option B -- backend link (verified server-side, 2026-12-09).** Confirm signup template link:
+```
+https://backend-job-search.onrender.com/api/v1/auth/confirm?token_hash={{ .TokenHash }}&type=signup
+```
+`GET /api/v1/auth/confirm` validates the token with Supabase (`POST /verify`), marks the account verified, revokes
+the session Supabase created for the link, and redirects (303) to the configured deep link with the result in the
+query string -- no token or session is ever put in the URL; the user signs in normally afterwards:
+
+| Result | Redirect |
+|---|---|
+| verified | `sharkhire://auth/callback?email_verified=true` |
+| expired, already used or unknown link | `sharkhire://auth/callback?email_verified=false&reason=link_expired` |
+| missing/malformed link | `…?email_verified=false&reason=invalid_link` |
+| Supabase rate limit / outage | `…?email_verified=false&reason=too_many_attempts` / `server_error` |
+
+The target is only `AUTH_EMAIL_REDIRECT_URL` (custom scheme only; `javascript:`, `data:`, `file:`, `intent:` and
+similar are refused; query/fragment dropped); request parameters such as `redirect_to` are ignored. If no usable
+target is configured the route answers `503 email_verification_not_configured` before touching the token, and a
+startup warning names the variable. The app must handle `sharkhire://auth/callback?email_verified=…&reason=…`
+(show the result and the sign-in screen); there is no `code` or `access_token` in this link.
 
 Expected `GET /api/v1/health/auth` in this setup: `password_reset`, `supabase_auth` and
-`email_verification_redirect` = `configured`; `email_confirm_landing` =
-`not configured (web-only; not needed for the mobile deep-link flow)`. The health check only confirms that the
-variables are set -- it cannot see their values, the Supabase Dashboard or the app. A `sharkhire://` link opens only
-on a phone with the app installed.
+`email_verification_redirect` = `configured`; `email_confirm_landing` = `configured (app deep link)`. The health
+check only confirms that the variables are set -- it cannot see their values, the Supabase Dashboard or the app. A
+`sharkhire://` link opens only on a phone with the app installed.
 
 ## 1b. Signup verification link for the web app (optional, web flow only, 2026-12-04)
 
-Only for a web frontend. **Do not use this template for the mobile app**: `GET /api/v1/auth/confirm` redirects only
-to http(s) web addresses, never to a `sharkhire://` deep link, and returns `503` when `FRONTEND_URL` (or an http(s)
-`AUTH_EMAIL_REDIRECT_URL`) is not set.
+Only for a web frontend. When `FRONTEND_URL` (or an http(s) `AUTH_EMAIL_REDIRECT_URL`) is set,
+`GET /api/v1/auth/confirm` redirects to the web app instead of the deep link (section 1a, option B), so leave
+`FRONTEND_URL` unset for the mobile app.
 
 **Problem.** The default "Confirm signup" template links to Supabase `/auth/v1/verify?token=…&redirect_to=https://sharkhire.vercel.app`.
 Supabase verifies the token and redirects to the **site root** with the result only in the URL fragment
@@ -71,8 +93,9 @@ created for the link (no token is handed to the browser), and redirects (303) to
 
 The target comes only from configuration (`FRONTEND_URL`, falling back to an http(s) `AUTH_EMAIL_REDIRECT_URL`;
 origin only) — request parameters such as `redirect_to` are ignored, so there is no open redirect. When neither is
-set the route returns `503 email_verification_not_configured`. `GET /api/v1/health/auth` reports
-`email_confirm_landing`: `configured`, or `not configured (web-only; not needed for the mobile deep-link flow)`.
+set, the route uses the app deep link (section 1a, option B), and with neither it returns
+`503 email_verification_not_configured`. `GET /api/v1/health/auth` reports `email_confirm_landing`: `configured`
+(web), `configured (app deep link)`, or `not configured (set AUTH_EMAIL_REDIRECT_URL to the app deep link)`.
 
 **Supabase change for the web flow only (Dashboard -> Authentication -> Email Templates -> Confirm signup).**
 Set `FRONTEND_URL` and confirm `email_confirm_landing` is `configured` first, then replace the link
@@ -81,8 +104,8 @@ Set `FRONTEND_URL` and confirm `email_confirm_landing` is `configured` first, th
 https://backend-job-search.onrender.com/api/v1/auth/confirm?token_hash={{ .TokenHash }}&type=signup
 ```
 Keep the subject, sender and the rest of the branded HTML unchanged. This template is also used for resent signup
-e-mails. Note: this replaces the `sharkhire://` deep-link flow for signup confirmation; mobile users opening the link
-land on the web app's login page.
+e-mails. Note: with `FRONTEND_URL` set, mobile users opening the link land on the web app's login page instead of
+the app.
 
 **Frontend contract.** On `AUTH_EMAIL_VERIFIED_PATH` (default `/login`) read `email_verified` / `reason` from the
 query string: `true` -> "Your email is verified. Please sign in."; `link_expired` -> "This link has expired or was
