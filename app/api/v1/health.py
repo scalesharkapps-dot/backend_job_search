@@ -143,9 +143,12 @@ async def auth_config_health() -> JSONResponse:
     )
     email_redirect = "configured" if s.email_redirect_url else "missing AUTH_EMAIL_REDIRECT_URL"
     # Where GET /auth/confirm redirects after verifying a link: the web landing (FRONTEND_URL or an
-    # http(s) AUTH_EMAIL_REDIRECT_URL) or, without one, the app deep link AUTH_EMAIL_REDIRECT_URL.
-    # Only needed when the e-mail template links to /auth/confirm, so it never affects "status".
-    if s.email_verified_redirect_url:
+    # http(s) AUTH_EMAIL_REDIRECT_URL), the app deep link AUTH_EMAIL_REDIRECT_URL, or both (chosen per
+    # account and device). Only needed when the e-mail template links to /auth/confirm, so it never
+    # affects "status".
+    if s.email_verified_redirect_url and s.email_confirm_deep_link:
+        confirm_landing = "configured (web and app deep link)"
+    elif s.email_verified_redirect_url:
         confirm_landing = "configured"
     elif s.email_confirm_deep_link:
         confirm_landing = "configured (app deep link)"
