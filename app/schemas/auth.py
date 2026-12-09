@@ -51,6 +51,14 @@ class SignupRequest(BaseModel):
     email: EmailStr
     password: str = Field(min_length=1, max_length=128)
     full_name: str | None = Field(default=None, max_length=200)
+    client_platform: Literal["web", "android", "ios"] | None = Field(
+        default=None,
+        description=(
+            "Where the account is created. Only decides where the e-mail confirmation link lands "
+            "(web app or mobile app). Omitted: the web app when the request comes from FRONTEND_URL's "
+            "origin, otherwise the mobile app."
+        ),
+    )
 
     @field_validator("password")
     @classmethod

@@ -405,10 +405,10 @@ class Settings(BaseSettings):
 
     @property
     def email_confirm_redirect_url(self) -> str | None:
-        """Where ``GET /auth/confirm`` redirects after verifying a link. Only from configuration:
-
-        1. the web landing (``FRONTEND_URL``, or an http(s) ``AUTH_EMAIL_REDIRECT_URL``) when set;
-        2. otherwise the mobile app deep link ``AUTH_EMAIL_REDIRECT_URL`` (no ``FRONTEND_URL`` needed).
+        """A configured target for ``GET /auth/confirm`` (None = the route answers 503). Only from
+        configuration: the web landing (``FRONTEND_URL``, or an http(s) ``AUTH_EMAIL_REDIRECT_URL``) and/or
+        the mobile app deep link ``AUTH_EMAIL_REDIRECT_URL``. With both, the target is chosen per account
+        and device by ``app.services.email_confirm_target.confirm_target``.
         """
         return self.email_verified_redirect_url or self.email_confirm_deep_link
 

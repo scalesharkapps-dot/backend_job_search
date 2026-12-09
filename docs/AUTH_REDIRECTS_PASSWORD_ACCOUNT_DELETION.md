@@ -61,16 +61,34 @@ target is configured the route answers `503 email_verification_not_configured` b
 startup warning names the variable. The app must handle `sharkhire://auth/callback?email_verified=…&reason=…`
 (show the result and the sign-in screen); there is no `code` or `access_token` in this link.
 
+**Web and mobile together (2026-12-09).** Set `FRONTEND_URL=https://sharkhire.vercel.app` as well (keep
+`AUTH_EMAIL_REDIRECT_URL=sharkhire://auth/callback`). `GET /api/v1/auth/confirm` then picks one of the two configured
+targets per link -- never a URL from the request:
+
+| Account created on (`user_metadata.signup_platform`) | Link opened on (`User-Agent`) | Redirect |
+|---|---|---|
+| mobile, or not recorded | Android, iPhone, iPad, iPod | `sharkhire://auth/callback?email_verified=…` |
+| mobile, or not recorded | Windows, macOS, Linux, unknown | `https://sharkhire.vercel.app/login?email_verified=…` |
+| web | any device | `https://sharkhire.vercel.app/login?email_verified=…` |
+
+`POST /auth/signup` records `signup_platform`: `web` when the body has `"client_platform": "web"` or the request's
+`Origin` is `FRONTEND_URL`'s origin; otherwise `mobile` (the Flutter app sends neither, so nothing changes for it;
+it may send `"android"`/`"ios"`). A failed link has no verified user, so the device alone decides. Spoofed headers
+can only switch between the two configured targets. Accounts created directly with Supabase (not through the
+backend) have no `signup_platform` and follow the device rule. Without `FRONTEND_URL` every link goes to the deep
+link, exactly as before. iPadOS Safari reports a desktop (Mac) user agent, so it lands on the web page.
+
 Expected `GET /api/v1/health/auth` in this setup: `password_reset`, `supabase_auth` and
-`email_verification_redirect` = `configured`; `email_confirm_landing` = `configured (app deep link)`. The health
+`email_verification_redirect` = `configured`; `email_confirm_landing` = `configured (app deep link)`, or
+`configured (web and app deep link)` with `FRONTEND_URL` set. The health
 check only confirms that the variables are set -- it cannot see their values, the Supabase Dashboard or the app. A
 `sharkhire://` link opens only on a phone with the app installed.
 
 ## 1b. Signup verification link for the web app (optional, web flow only, 2026-12-04)
 
-Only for a web frontend. When `FRONTEND_URL` (or an http(s) `AUTH_EMAIL_REDIRECT_URL`) is set,
-`GET /api/v1/auth/confirm` redirects to the web app instead of the deep link (section 1a, option B), so leave
-`FRONTEND_URL` unset for the mobile app.
+For the web frontend. With `FRONTEND_URL` set and `AUTH_EMAIL_REDIRECT_URL` a deep link, `GET /api/v1/auth/confirm`
+chooses between the web app and the mobile app per account and device (section 1a, "Web and mobile together").
+With only `FRONTEND_URL` (or an http(s) `AUTH_EMAIL_REDIRECT_URL`) every link goes to the web app.
 
 **Problem.** The default "Confirm signup" template links to Supabase `/auth/v1/verify?token=…&redirect_to=https://sharkhire.vercel.app`.
 Supabase verifies the token and redirects to the **site root** with the result only in the URL fragment
@@ -104,8 +122,7 @@ Set `FRONTEND_URL` and confirm `email_confirm_landing` is `configured` first, th
 https://backend-job-search.onrender.com/api/v1/auth/confirm?token_hash={{ .TokenHash }}&type=signup
 ```
 Keep the subject, sender and the rest of the branded HTML unchanged. This template is also used for resent signup
-e-mails. Note: with `FRONTEND_URL` set, mobile users opening the link land on the web app's login page instead of
-the app.
+e-mails.
 
 **Frontend contract.** On `AUTH_EMAIL_VERIFIED_PATH` (default `/login`) read `email_verified` / `reason` from the
 query string: `true` -> "Your email is verified. Please sign in."; `link_expired` -> "This link has expired or was
