@@ -7,16 +7,26 @@ Order of operations (designed for safe retries and no orphaned personal data):
 2. **Lock** the local user with an atomic conditional UPDATE (``is_active=false``,
    ``suspended_reason=account_deletion_pending``). Concurrent duplicate requests get
    ``409``; the account cannot be used meanwhile.
-3. **Storage**: delete every private file the database references (CVs, profile
-   photo, company logo). Failure -> lock released, nothing else changed, retryable.
+3. **Storage**: delete every private file of the account -- the files the database
+   references (CVs, profile photo, company logo) and anything else in the account's
+   own folders (``cvs/<user>/``, ``avatars/<user>/``, ``logos/<employer>/``).
 4. **Supabase Auth**: delete the user with the service-role key (removes sessions and
-   refresh tokens). "Already deleted" counts as success. Failure -> lock released.
+   refresh tokens), then confirm it is gone. "Already deleted" counts as success.
 5. **Database**, one transaction: archive the employer's posted jobs (other users'
    applications stay intact, as in ``delete_job``), delete the e-mail verification
    tracker, write a ``deleted_accounts`` tombstone, delete the ``users`` row (every
    user-owned table cascades; references in shared records are set to NULL).
-   If this fails after step 4, the account stays locked and a retry with the same
-   (still valid) access token completes it without a password.
+
+Failures:
+
+* before anything irreversible happened (re-authentication, listing files, the first
+  file deletion, or the Auth deletion itself failing) -> the lock is released and the
+  account is unchanged; the user can simply try again;
+* after a file or the Auth user was deleted -> the account stays locked (never an
+  active account with half its data) and the lock is marked stale so that a retry
+  completes the deletion without the password. If the user does not retry,
+  ``complete_pending_deletions`` (run by ``python -m app.scripts.maintenance``)
+  finishes it: the user already confirmed with their password and "DELETE".
 """
 
 from __future__ import annotations
@@ -106,22 +116,46 @@ async def _unlock(db: AsyncSession, user_id: uuid.UUID, was_active: bool, reason
     await db.commit()
 
 
-async def _stored_files(db: AsyncSession, user_id: uuid.UUID) -> list[tuple[str, str]]:
+async def _stored_files(db: AsyncSession, user_id: uuid.UUID, storage: StorageBackend) -> list[tuple[str, str]]:
+    """Every private file of the account: referenced by the database, or in its own folders."""
     settings = get_settings()
+    cv_bucket, media_bucket = settings.SUPABASE_STORAGE_CV_BUCKET, settings.SUPABASE_STORAGE_MEDIA_BUCKET
     files: list[tuple[str, str]] = []
     cvs = await db.execute(select(UserCV.storage_path).where(UserCV.user_id == user_id))
-    files += [(settings.SUPABASE_STORAGE_CV_BUCKET, p) for p in cvs.scalars() if p]
+    files += [(cv_bucket, p) for p in cvs.scalars() if p]
     photo = await db.scalar(select(UserProfile.profile_photo_path).where(UserProfile.user_id == user_id))
     if photo:
-        files.append((settings.SUPABASE_STORAGE_MEDIA_BUCKET, photo))
-    logo = await db.scalar(select(EmployerProfile.logo_path).where(EmployerProfile.owner_user_id == user_id))
-    if logo:
-        files.append((settings.SUPABASE_STORAGE_MEDIA_BUCKET, logo))
-    return files
+        files.append((media_bucket, photo))
+    employer = (
+        await db.execute(
+            select(EmployerProfile.id, EmployerProfile.logo_path).where(EmployerProfile.owner_user_id == user_id)
+        )
+    ).first()
+    if employer is not None and employer.logo_path:
+        files.append((media_bucket, employer.logo_path))
+    # Files no row points to any more (e.g. an upload whose database write failed). Folder names
+    # are server-generated from the owner's id, so everything in them belongs to this account.
+    folders = [(cv_bucket, f"cvs/{user_id}"), (media_bucket, f"avatars/{user_id}")]
+    if employer is not None:
+        folders.append((media_bucket, f"logos/{employer.id}"))
+    for bucket, folder in folders:
+        files += [(bucket, path) for path in await storage.list_folder(bucket, folder)]
+    return list(dict.fromkeys(files))
 
 
-async def _delete_files(storage: StorageBackend, files: list[tuple[str, str]]) -> int:
-    deleted = 0
+@dataclass
+class _Progress:
+    """Whether an irreversible step has happened (then the account must stay locked)."""
+
+    files_deleted: int = 0
+    auth_deleted: bool = False
+
+    @property
+    def irreversible(self) -> bool:
+        return self.files_deleted > 0 or self.auth_deleted
+
+
+async def _delete_files(storage: StorageBackend, files: list[tuple[str, str]], progress: _Progress) -> None:
     for bucket, path in files:
         try:
             await storage.delete(bucket, path)  # idempotent: a missing object is not an error
@@ -130,8 +164,17 @@ async def _delete_files(storage: StorageBackend, files: list[tuple[str, str]]) -
                 logger.warning("Skipped a malformed storage path during account deletion")
                 continue
             raise
-        deleted += 1
-    return deleted
+        progress.files_deleted += 1
+
+
+async def _delete_auth_user(auth: SupabaseAuthClient, user_id: uuid.UUID, progress: _Progress) -> None:
+    await auth.admin_delete_user(str(user_id))
+    progress.auth_deleted = True
+    if await auth.admin_user_exists(str(user_id)):
+        logger.error("Account deletion: Supabase Auth still reports the user after deleting it")
+        raise AppError(
+            "Account deletion could not be verified.", code="auth_deletion_unverified", status_code=503
+        )
 
 
 async def _has_renewing_subscription(db: AsyncSession, user_id: uuid.UUID) -> bool:
@@ -144,8 +187,8 @@ async def _has_renewing_subscription(db: AsyncSession, user_id: uuid.UUID) -> bo
     return bool(count)
 
 
-async def _delete_database_records(db: AsyncSession, user: User) -> None:
-    employer_id = await db.scalar(select(EmployerProfile.id).where(EmployerProfile.owner_user_id == user.id))
+async def _delete_database_records(db: AsyncSession, user_id: uuid.UUID, email: str) -> None:
+    employer_id = await db.scalar(select(EmployerProfile.id).where(EmployerProfile.owner_user_id == user_id))
     if employer_id is not None:
         has_apps = select(Application.id).where(Application.job_id == Job.id).exists()
         # Unapplied drafts disappear; every other posting is archived so applicants keep their records.
@@ -160,14 +203,41 @@ async def _delete_database_records(db: AsyncSession, user: User) -> None:
             .values(posting_status=PostingStatus.ARCHIVED)
             .execution_options(synchronize_session=False)
         )
-    await db.execute(delete(EmailVerificationTracker).where(EmailVerificationTracker.email == user.email.lower()))
-    if await db.get(DeletedAccount, user.id) is None:
-        db.add(DeletedAccount(user_id=user.id, deleted_at=utcnow()))
-    # Cascades: profile, CVs + extracted data, saved jobs, applications (+ history, interviews),
-    # recommendations + preferences, employer profile (+ verification requests), trial,
-    # subscriptions, payment history. Shared records (reports, audit log, jobs) keep a NULL reference.
-    await db.execute(delete(User).where(User.id == user.id).execution_options(synchronize_session=False))
+    await db.execute(delete(EmailVerificationTracker).where(EmailVerificationTracker.email == email.lower()))
+    if await db.get(DeletedAccount, user_id) is None:
+        db.add(DeletedAccount(user_id=user_id, deleted_at=utcnow()))
+    # Cascades: profile, CVs + extracted data, saved jobs, applications (+ history, interviews, link
+    # actions), recommendations + preferences, employer profile (+ verification requests), trial,
+    # subscriptions, payment history, Pro test access. Shared records (reports, audit log, jobs,
+    # RevenueCat webhook events) keep a NULL reference.
+    await db.execute(delete(User).where(User.id == user_id).execution_options(synchronize_session=False))
     await db.commit()
+
+
+async def _mark_resumable(db: AsyncSession, user_id: uuid.UUID) -> None:
+    """Keep the account locked but let a retry (or maintenance) take over immediately."""
+    await db.rollback()
+    try:
+        await db.execute(
+            update(User)
+            .where(User.id == user_id, User.suspended_reason == PENDING_MARKER)
+            .values(updated_at=utcnow() - STALE_LOCK - timedelta(seconds=1))
+            .execution_options(synchronize_session=False)
+        )
+        await db.commit()
+    except Exception:
+        await db.rollback()
+
+
+async def _finish(
+    db: AsyncSession, user_id: uuid.UUID, email: str, auth: SupabaseAuthClient, storage: StorageBackend,
+    progress: _Progress,
+) -> None:
+    """Steps 3-5 for a locked account. Raises on failure (see ``progress`` for what was done)."""
+    files = await _stored_files(db, user_id, storage)
+    await _delete_files(storage, files, progress)
+    await _delete_auth_user(auth, user_id, progress)
+    await _delete_database_records(db, user_id, email)
 
 
 async def delete_account(
@@ -177,7 +247,12 @@ async def delete_account(
     confirmation: str,
     auth: SupabaseAuthClient,
     storage: StorageBackend,
+    acknowledged: bool | None = None,
 ) -> DeletionResult:
+    if acknowledged is False:
+        raise ValidationAppError(
+            "Confirm that you understand account deletion is permanent.", code="acknowledgement_required"
+        )
     if confirmation != CONFIRMATION_PHRASE:
         raise ValidationAppError(
             f'Type "{CONFIRMATION_PHRASE}" to confirm account deletion.', code="confirmation_required"
@@ -186,7 +261,8 @@ async def delete_account(
         raise PermissionDeniedError(
             "Administrator accounts cannot be deleted from the app.", code="admin_account_deletion_not_allowed"
         )
-    user_id, was_active, previous_reason = user.id, user.is_active, user.suspended_reason
+    user_id, email = user.id, user.email
+    was_active, previous_reason = user.is_active, user.suspended_reason
     resuming = previous_reason == PENDING_MARKER  # an earlier attempt already re-authenticated
     if resuming:
         was_active, previous_reason = True, None
@@ -199,39 +275,58 @@ async def delete_account(
         )
     logger.info("Account deletion started")
 
+    progress = _Progress()
     try:
         renewing = await _has_renewing_subscription(db, user_id)
-        files = await _stored_files(db, user_id)
-        deleted_files = await _delete_files(storage, files)
-        await auth.admin_delete_user(str(user_id))
-    except AppError:
-        await _unlock(db, user_id, was_active, previous_reason)
-        logger.warning("Account deletion aborted before any irreversible step completed")
-        raise
-    except Exception:
-        await _unlock(db, user_id, was_active, previous_reason)
-        raise
-
-    try:
-        await _delete_database_records(db, user)
-    except Exception:
-        await db.rollback()
-        logger.exception("Account deletion: Auth user removed but database cleanup failed")
-        try:  # keep the marker (no password needed to resume) but allow an immediate retry
-            await db.execute(
-                update(User)
-                .where(User.id == user_id, User.suspended_reason == PENDING_MARKER)
-                .values(updated_at=utcnow() - STALE_LOCK - timedelta(seconds=1))
-                .execution_options(synchronize_session=False)
-            )
-            await db.commit()
-        except Exception:
-            await db.rollback()
+        await _finish(db, user_id, email, auth, storage, progress)
+    except Exception as exc:
+        if not progress.irreversible:
+            await _unlock(db, user_id, was_active, previous_reason)
+            logger.warning("Account deletion aborted before any irreversible step; account unchanged")
+            raise
+        await _mark_resumable(db, user_id)
+        logger.exception("Account deletion stopped after an irreversible step; the account stays locked")
         raise AppError(
-            "Your sign-in has been removed, but some data could not be deleted yet. "
-            "Please try again; the deletion will be completed.",
+            "Your account is being deleted, but the deletion could not be completed yet. "
+            "Please try again; it will be completed.",
             code="account_deletion_incomplete",
             status_code=500,
-        ) from None
+        ) from (None if isinstance(exc, AppError) else exc)
     logger.info("Account deletion completed")
-    return DeletionResult(user_id, deleted_files, renewing)
+    return DeletionResult(user_id, progress.files_deleted, renewing)
+
+
+async def complete_pending_deletions(
+    db: AsyncSession, auth: SupabaseAuthClient, storage: StorageBackend
+) -> dict[str, int]:
+    """Finish deletions that stopped half-way and were not retried (maintenance job).
+
+    Only accounts locked by ``delete_account`` (after the password and "DELETE" were
+    confirmed) whose lock is stale are touched.
+    """
+    stale = utcnow() - STALE_LOCK
+    ids = list(
+        (
+            await db.execute(
+                select(User.id).where(
+                    User.suspended_reason == PENDING_MARKER, User.updated_at < stale, User.role != UserRole.ADMIN
+                )
+            )
+        ).scalars()
+    )
+    completed = failed = 0
+    for user_id in ids:
+        email = await db.scalar(select(User.email).where(User.id == user_id))
+        if email is None or not await _lock(db, user_id):
+            continue
+        try:
+            await _finish(db, user_id, email, auth, storage, _Progress())
+        except Exception:
+            await _mark_resumable(db, user_id)
+            logger.exception("Pending account deletion could not be completed; will retry")
+            failed += 1
+        else:
+            completed += 1
+    if completed or failed:
+        logger.info("Pending account deletions: completed=%d failed=%d", completed, failed)
+    return {"completed": completed, "failed": failed}

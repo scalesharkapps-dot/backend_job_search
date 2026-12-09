@@ -112,6 +112,13 @@ class DeleteAccountRequest(BaseModel):
 
     password: str = Field(min_length=1, max_length=128, description="Current password (re-authentication)")
     confirmation: str = Field(description='Type "DELETE" to confirm')
+    acknowledged: bool | None = Field(
+        default=None,
+        description=(
+            "The \"I understand this is permanent\" checkbox. Optional for older app versions; "
+            "false is rejected."
+        ),
+    )
 
 
 class UserOut(BaseModel):

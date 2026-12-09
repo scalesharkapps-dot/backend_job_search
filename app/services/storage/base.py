@@ -54,6 +54,14 @@ class StorageBackend(abc.ABC):
     ) -> str:
         """Return a short-lived URL granting read access to one object."""
 
+    async def list_folder(self, bucket: str, folder: str) -> list[str]:
+        """Object paths directly inside ``folder`` (e.g. ``cvs/<user uuid>``); [] when empty.
+
+        Used by account deletion to also remove files the database no longer references.
+        Backends without listing support return [] (only referenced files are then deleted).
+        """
+        return []
+
     async def check(self, bucket: str) -> dict[str, object]:
         """Readiness probe: raise StorageError when the bucket cannot be used."""
         return {"bucket": bucket, "exists": True}

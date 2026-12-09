@@ -232,8 +232,10 @@ revoked) and go to sign-in. On `401 RECOVERY_LINK_INVALID_OR_EXPIRED`, show "lin
 
 ### `POST /delete-account` (Bearer token)
 ```json
-{"password": "current password", "confirmation": "DELETE"}
+{"password": "current password", "confirmation": "DELETE", "acknowledged": true}
 ```
+`acknowledged` is the "I understand this is permanent" checkbox: optional (older app versions do not send it),
+`false` is rejected. The account is always the token's owner; nothing in the body can name another user.
 ```json
 {"success": true, "message": "Your account has been permanently deleted.",
  "data": {"deleted": true, "user_id": "8f0c…", "storage_objects_deleted": 3, "active_store_subscription": false},
@@ -246,13 +248,15 @@ revoked) and go to sign-in. On `401 RECOVERY_LINK_INVALID_OR_EXPIRED`, show "lin
 | `403 admin_account_deletion_not_allowed` | administrators are removed by another admin |
 | `409 account_deletion_in_progress` | duplicate concurrent request |
 | `422 confirmation_required` | `confirmation` is not exactly `DELETE` |
-| `503 storage_unavailable` / `auth_unavailable` | nothing was deleted from the database; retry |
+| `422 acknowledgement_required` | `acknowledged` is `false` |
+| `503 storage_unavailable` / `auth_unavailable` | nothing was deleted; the account is unchanged; retry |
 | `503 account_deletion_not_configured` | `SUPABASE_SERVICE_ROLE_KEY` missing |
-| `500 account_deletion_incomplete` | sign-in removed, data cleanup failed: retrying with the same token completes it |
+| `500 account_deletion_incomplete` | deletion started (files and/or sign-in removed) but did not finish. The account stays locked (never active with half its data); retrying with the same token completes it without the password, otherwise the daily maintenance job does |
 
-**Order:** re-authenticate -> lock the account -> delete files (CVs, profile photo, company logo) -> delete the
-Supabase Auth user (service-role key, server-side only; removes sessions and refresh tokens) -> one database
-transaction:
+**Order:** re-authenticate -> lock the account -> delete files (CVs, profile photo, company logo, plus anything
+else in the account's own folders `cvs/<user>/`, `avatars/<user>/`, `logos/<employer>/`) -> delete the Supabase
+Auth user (service-role key, server-side only; removes sessions and refresh tokens) and confirm it is gone
+(`GET /admin/users/<id>` -> 404) -> one database transaction:
 * the employer's unapplied drafts are deleted and other postings archived, so applicants keep their records;
 * the e-mail verification tracker is removed;
 * a `deleted_accounts` tombstone (user id + time only) is written;
@@ -262,6 +266,17 @@ transaction:
 
 The tombstone stops a deleted user's still-valid access token (valid until its expiry) from re-creating the
 account.
+
+**Failures.** Before anything irreversible (password check, listing files, the first file deletion, or the Auth
+deletion failing outright) the lock is released and the account is unchanged. After a file or the Auth user was
+deleted the account stays locked; a retry or `python -m app.scripts.maintenance` (which finishes deletions locked
+for over 5 minutes, admins excluded) completes it.
+
+**Kept after deletion (no direct personal data):** the `deleted_accounts` tombstone; RevenueCat webhook events
+(`subscription_events`: RevenueCat ids, subscriber attributes are never stored) for billing audit; reports, the
+admin audit log, jobs and application status history with a `NULL` user reference. Copies of applications already
+sent to employers are held by those employers. Store subscriptions are billed by Apple / Google and are not
+cancelled by the deletion (`active_store_subscription` tells the app to point the user to the store).
 
 ## 3. Configuration
 
