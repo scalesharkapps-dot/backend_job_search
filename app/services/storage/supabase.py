@@ -141,6 +141,29 @@ class SupabaseStorage(StorageBackend):
         if response.status_code >= 300 and (response.status_code != 404 or _is_bucket_missing(response)):
             raise _upstream_error(response, "delete", bucket)
 
+    async def list_folder(self, bucket: str, folder: str) -> list[str]:
+        folder = folder.strip("/")
+        paths: list[str] = []
+        offset, limit = 0, 1000
+        while True:
+            response = await self._call(
+                "POST",
+                f"{self.base}/object/list/{quote(bucket)}",
+                json={"prefix": folder, "limit": limit, "offset": offset},
+            )
+            if response.status_code >= 300:
+                raise _upstream_error(response, "list", bucket)
+            items = response.json()
+            if not isinstance(items, list):
+                raise StorageError()
+            for item in items:
+                name = item.get("name") if isinstance(item, dict) else None
+                if name and item.get("id"):  # entries without an id are sub-folders
+                    paths.append(f"{folder}/{name}")
+            if len(items) < limit:
+                return paths
+            offset += limit
+
     async def signed_url(
         self, bucket: str, path: str, expires_in: int, download_name: str | None = None
     ) -> str:

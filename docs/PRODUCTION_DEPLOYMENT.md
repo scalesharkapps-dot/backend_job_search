@@ -197,4 +197,5 @@ Supabase daily backups (plan-dependent) + PITR on paid plans. See the backup gui
 3. Verify `/api/v1/health/database` and a smoke test (login, search, recommendations).
 
 ## Scheduled maintenance
-Daily: `python -m app.scripts.maintenance` (expires SharkHire jobs past their deadline, purges old search cache).
+Daily: `python -m app.scripts.maintenance` (expires SharkHire jobs past their deadline, purges old search cache,
+retries billing webhooks, finishes account deletions that stopped half-way).

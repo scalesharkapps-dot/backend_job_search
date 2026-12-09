@@ -551,14 +551,21 @@ async def delete_account(
     ctx: Annotated[AuthContext, Depends(get_auth_context)],
     storage: Annotated[StorageBackend, Depends(get_storage)],
 ) -> dict[str, Any]:
-    """Irreversible. Requires the current password and ``confirmation: "DELETE"``.
+    """Irreversible. Requires the current password and ``confirmation: "DELETE"``
+    (and, when sent, ``acknowledged: true`` for the "this is permanent" checkbox).
 
-    Deletes the user's files, the Supabase Auth user (all sessions) and every
-    user-owned database record. Store subscriptions are billed by Google Play /
-    the App Store and must be cancelled there (``active_store_subscription``).
+    Deletes the user's files, the Supabase Auth user (all sessions; verified gone) and
+    every user-owned database record. Store subscriptions are billed by Google Play /
+    the App Store and must be cancelled there (``active_store_subscription``). Copies
+    of applications already sent to employers are held by them, not deleted here.
+
+    Errors: ``confirmation_required`` / ``acknowledgement_required`` (422),
+    ``invalid_password`` (403), ``account_deletion_in_progress`` (409),
+    ``account_deletion_incomplete`` (500: the account stays locked; retry to finish),
+    ``storage_unavailable`` / ``auth_unavailable`` (503: nothing deleted; retry).
     """
     result = await account_deletion.delete_account(
-        db, ctx.user, body.password, body.confirmation, auth, storage
+        db, ctx.user, body.password, body.confirmation, auth, storage, body.acknowledged
     )
     return ok(
         {

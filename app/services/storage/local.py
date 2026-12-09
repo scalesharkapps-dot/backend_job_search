@@ -98,6 +98,21 @@ class LocalStorage(StorageBackend):
         except OSError as exc:
             raise StorageError() from exc
 
+    async def list_folder(self, bucket: str, folder: str) -> list[str]:
+        folder = folder.strip("/")
+        base = self.root / bucket
+
+        def _list() -> list[str]:
+            target = base / folder
+            if not target.is_dir():
+                return []
+            return [f"{folder}/{p.name}" for p in sorted(target.iterdir()) if p.is_file()]
+
+        try:
+            return await asyncio.to_thread(_list)
+        except OSError as exc:
+            raise StorageError() from exc
+
     async def check(self, bucket: str) -> dict[str, object]:
         def _probe() -> None:
             target = self.root / bucket

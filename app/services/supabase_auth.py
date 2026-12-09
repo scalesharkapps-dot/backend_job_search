@@ -338,6 +338,26 @@ class SupabaseAuthClient:
         self._raise_for(response, "admin_delete_user")
         return True
 
+    async def admin_user_exists(self, user_id: str) -> bool:
+        """Whether the Auth user still exists (service-role key only).
+
+        Used to verify a deletion before reporting success: 404 -> False, 200 -> True,
+        anything else raises (the deletion is then treated as not yet verified).
+        """
+        if not self.settings.SUPABASE_SERVICE_ROLE_KEY:
+            raise NotConfiguredError(
+                "Account deletion is not configured on the server.",
+                code="account_deletion_not_configured",
+            )
+        key = self.settings.SUPABASE_SERVICE_ROLE_KEY.get_secret_value()
+        headers = {"apikey": key, "Authorization": f"Bearer {key}"}
+        response = await self._request("GET", f"/admin/users/{user_id}", headers=headers)
+        if response.status_code == 404:
+            return False
+        if response.status_code == 200:
+            return True
+        raise ServiceUnavailableError("Account deletion could not be verified.", code="auth_unavailable")
+
 
 def get_supabase_auth() -> SupabaseAuthClient:
     """FastAPI dependency (overridable in tests)."""
