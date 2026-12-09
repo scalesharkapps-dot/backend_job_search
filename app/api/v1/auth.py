@@ -33,6 +33,7 @@ from app.schemas.auth import (
     DeleteAccountOut,
     DeleteAccountRequest,
     EmailRequest,
+    ForgotPasswordRequest,
     LoginRequest,
     LogoutOut,
     MeOut,
@@ -47,6 +48,7 @@ from app.schemas.auth import (
     password_policy_problems,
 )
 from app.services import account_deletion, email_verification
+from app.services import email_confirm_target as confirm_target
 from app.services.billing.trial import ensure_trial
 from app.services.storage import StorageBackend, get_storage
 from app.services.supabase_auth import SupabaseAuthClient, get_supabase_auth
@@ -103,14 +105,20 @@ async def _start_trial_for_signup(db: DBSession, payload: dict[str, Any] | None)
     dependencies=[Depends(rate_limit("auth_signup", "RATE_LIMIT_AUTH_PER_MINUTE"))],
     summary="Register with email and password",
 )
-async def signup(body: SignupRequest, db: DBSession, auth: Auth) -> dict[str, Any]:
+async def signup(body: SignupRequest, request: Request, db: DBSession, auth: Auth) -> dict[str, Any]:
     """Create a Supabase Auth account.
 
     When email confirmation is enabled no session is returned and
     `email_confirmation_required` is true. For privacy, the response for an email
     that is already registered (with confirmation enabled) is indistinguishable.
+
+    The account's platform (`web` or `mobile`, from `client_platform` or the web app's `Origin`)
+    is stored with it; it only decides where the confirmation link lands.
     """
-    metadata = {"full_name": body.full_name} if body.full_name else {}
+    metadata: dict[str, Any] = {"full_name": body.full_name} if body.full_name else {}
+    metadata[confirm_target.METADATA_KEY] = confirm_target.signup_platform(
+        body.client_platform, request.headers.get("origin"), get_settings()
+    )
     # Repeated registrations of an unverified address make Supabase send another
     # confirmation e-mail, so they are counted against (and cannot reset) the resend limit.
     payload = await email_verification.signup_with_tracking(
@@ -251,8 +259,13 @@ def _recovery_invalid() -> AuthenticationError:
     response_model=ApiResponse[None],
     summary="Send a password-recovery email",
 )
-async def forgot_password(request: Request, body: EmailRequest, auth: Auth) -> dict[str, Any]:
+async def forgot_password(request: Request, body: ForgotPasswordRequest, auth: Auth) -> dict[str, Any]:
     """Always the same 200 response whether or not an account exists (no enumeration).
+
+    The e-mail's link opens a configured target only: the web reset page
+    (``FRONTEND_URL`` + ``AUTH_PASSWORD_RESET_WEB_PATH``) for web requests (``client_platform: "web"``
+    or ``Origin`` = ``FRONTEND_URL``), otherwise the app deep link ``AUTH_PASSWORD_RESET_REDIRECT_URL``.
+    No redirect URL is accepted from the request.
 
     Throttled per client IP (``RATE_LIMIT_EMAIL_PER_HOUR``) and per e-mail address
     (``RATE_LIMIT_PASSWORD_RESET_PER_EMAIL_PER_HOUR``); Supabase's own e-mail limits
@@ -265,7 +278,8 @@ async def forgot_password(request: Request, body: EmailRequest, auth: Auth) -> d
     email_key = hashlib.sha256(body.email.strip().lower().encode()).hexdigest()
     _hit(f"auth_forgot_password:email:{email_key}", settings.RATE_LIMIT_PASSWORD_RESET_PER_EMAIL_PER_HOUR, 3600)
     try:
-        await auth.send_password_recovery(body.email)
+        platform = confirm_target.signup_platform(body.client_platform, request.headers.get("origin"), settings)
+        await auth.send_password_recovery(body.email, platform)
     except RateLimitedError as exc:
         raise _throttled(_retry_after(exc)) from None
     except AppError as exc:
@@ -429,6 +443,7 @@ def _confirm_redirect(target: str, verified: bool, reason: str | None = None) ->
                                     "landing FRONTEND_URL + AUTH_EMAIL_VERIFIED_PATH) with the result"}},
 )
 async def confirm_email_link(
+    request: Request,
     db: DBSession,
     auth: Auth,
     token_hash: Annotated[str | None, Query(max_length=512)] = None,
@@ -439,11 +454,15 @@ async def confirm_email_link(
         {API}/api/v1/auth/confirm?token_hash={{ .TokenHash }}&type=signup
 
     Verifies the one-time token server-side (Supabase ``POST /verify``), marks the account
-    verified and closes its resend cycle, then redirects (303) to:
+    verified and closes its resend cycle, then redirects (303) to one of two configured targets:
 
-    * the mobile app deep link ``AUTH_EMAIL_REDIRECT_URL`` (e.g. ``sharkhire://auth/callback``) when
-      ``FRONTEND_URL`` is not set (the mobile setup; no web page involved), or
-    * the web landing ``{FRONTEND_URL}{AUTH_EMAIL_VERIFIED_PATH}`` when ``FRONTEND_URL`` is set.
+    * the mobile app deep link ``AUTH_EMAIL_REDIRECT_URL`` (e.g. ``sharkhire://auth/callback``), or
+    * the web landing ``{FRONTEND_URL}{AUTH_EMAIL_VERIFIED_PATH}`` (e.g. https://sharkhire.vercel.app/login).
+
+    With only one configured it is always used. With both, the app is chosen only when the link is
+    opened on Android/iOS and the account was not created on the web (``signup_platform`` stored at
+    signup, read from the verified Supabase user); otherwise the web landing. A failed link has no
+    verified user, so the device alone decides (see ``app.services.email_confirm_target``).
 
     Result: ``?email_verified=true``, or ``?email_verified=false&reason=link_expired|invalid_link|
     too_many_attempts|server_error`` (``link_expired`` covers expired, already used and unknown links --
@@ -452,8 +471,13 @@ async def confirm_email_link(
     No session or token is passed to the browser or the app: the user signs in normally afterwards.
     The redirect target comes only from configuration, never from the request (no open redirect).
     """
-    target = get_settings().email_confirm_redirect_url
-    if not target:
+    settings = get_settings()
+    user_agent = request.headers.get("user-agent")
+
+    def target(platform: confirm_target.SignupPlatform | None = None) -> str:
+        return confirm_target.confirm_target(settings, platform, user_agent) or ""
+
+    if not settings.email_confirm_redirect_url:
         logger.error(
             "GET /auth/confirm has no redirect target: set AUTH_EMAIL_REDIRECT_URL to the app deep link "
             "(e.g. sharkhire://auth/callback) or FRONTEND_URL for a web landing"
@@ -462,17 +486,17 @@ async def confirm_email_link(
             "Email verification is temporarily unavailable.", code="email_verification_not_configured"
         )
     if not token_hash or len(token_hash) < 8 or type not in ("signup", "email"):
-        return _confirm_redirect(target, False, "invalid_link")
+        return _confirm_redirect(target(), False, "invalid_link")
     try:
         payload = await auth.verify_email_token_hash(token_hash, type)
     except AuthenticationError:
         logger.info("E-mail confirmation link rejected (expired, used or invalid)")
-        return _confirm_redirect(target, False, "link_expired")
+        return _confirm_redirect(target(), False, "link_expired")
     except RateLimitedError:
-        return _confirm_redirect(target, False, "too_many_attempts")
+        return _confirm_redirect(target(), False, "too_many_attempts")
     except AppError as exc:
         logger.warning("E-mail confirmation failed: %s", exc.code)
-        return _confirm_redirect(target, False, "server_error")
+        return _confirm_redirect(target(), False, "server_error")
 
     user_payload = payload.get("user")
     if isinstance(user_payload, dict) and user_payload.get("id"):
@@ -491,7 +515,7 @@ async def confirm_email_link(
         except AppError:
             logger.info("Could not revoke the e-mail confirmation session (it expires on its own)")
     logger.info("E-mail address confirmed via link")
-    return _confirm_redirect(target, True)
+    return _confirm_redirect(target(confirm_target.platform_from_payload(payload)), True)
 
 
 @router.post(

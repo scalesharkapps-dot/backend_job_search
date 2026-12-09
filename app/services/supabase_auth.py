@@ -255,19 +255,21 @@ class SupabaseAuthClient:
                 )
         self._raise_for(response, "resend")
 
-    async def send_password_recovery(self, email: str) -> None:
+    async def send_password_recovery(self, email: str, platform: str | None = None) -> None:
         """Send the recovery e-mail (implicit flow: no PKCE ``code_challenge`` is sent).
 
-        ``redirect_to`` is always the configured app deep link ``AUTH_PASSWORD_RESET_REDIRECT_URL``
-        (e.g. ``sharkhire://auth/reset-password``), passed unchanged. Without one Supabase would
-        fall back to its Site URL (default http://localhost:3000), so the request is refused instead.
+        ``redirect_to`` is a configured target only: the web reset page (``FRONTEND_URL`` +
+        ``AUTH_PASSWORD_RESET_WEB_PATH``) for ``platform="web"``, otherwise the app deep link
+        ``AUTH_PASSWORD_RESET_REDIRECT_URL`` (each falls back to the other when unset). Without
+        either, Supabase would fall back to its Site URL, so the request is refused instead.
         Supabase answers 200 for unknown e-mail addresses (no account enumeration).
         """
-        redirect = self.settings.password_reset_redirect_url
+        redirect = self.settings.password_reset_redirect_for(platform)
         if not redirect:
             logger.error(
-                "AUTH_PASSWORD_RESET_REDIRECT_URL is not set: forgot-password is disabled "
-                "(503 password_reset_not_configured). Set it to the app deep link, e.g. sharkhire://auth/reset-password"
+                "No password-recovery redirect is configured: forgot-password is disabled "
+                "(503 password_reset_not_configured). Set AUTH_PASSWORD_RESET_REDIRECT_URL (app deep link, "
+                "e.g. sharkhire://auth/reset-password) and/or FRONTEND_URL (web reset page)"
             )
             raise NotConfiguredError(
                 "Password reset is temporarily unavailable.", code="password_reset_not_configured"
