@@ -438,9 +438,9 @@ def _confirm_redirect(target: str, verified: bool, reason: str | None = None) ->
     status_code=303,
     response_class=RedirectResponse,
     dependencies=[Depends(rate_limit("auth_verify", "RATE_LIMIT_AUTH_PER_MINUTE"))],
-    summary="E-mail link landing: verify a signup e-mail and redirect to the app",
-    responses={303: {"description": "Redirect to the app deep link AUTH_EMAIL_REDIRECT_URL (or the web "
-                                    "landing FRONTEND_URL + AUTH_EMAIL_VERIFIED_PATH) with the result"}},
+    summary="E-mail link landing: verify a signup e-mail and redirect to the web or mobile app",
+    responses={303: {"description": "Redirect with the result to the web landing FRONTEND_URL + "
+                                    "AUTH_EMAIL_VERIFIED_PATH or the app deep link AUTH_EMAIL_REDIRECT_URL"}},
 )
 async def confirm_email_link(
     request: Request,
@@ -459,10 +459,15 @@ async def confirm_email_link(
     * the mobile app deep link ``AUTH_EMAIL_REDIRECT_URL`` (e.g. ``sharkhire://auth/callback``), or
     * the web landing ``{FRONTEND_URL}{AUTH_EMAIL_VERIFIED_PATH}`` (e.g. https://sharkhire.vercel.app/login).
 
-    With only one configured it is always used. With both, the app is chosen only when the link is
-    opened on Android/iOS and the account was not created on the web (``signup_platform`` stored at
-    signup, read from the verified Supabase user); otherwise the web landing. A failed link has no
-    verified user, so the device alone decides (see ``app.services.email_confirm_target``).
+    With only one configured it is always used, for successful and failed links alike. With both:
+
+    * successful link: the app only when the account was created in the app (``signup_platform``
+      ``mobile``, stored at signup and read from the verified Supabase user) and the link is opened on
+      Android/iOS; web accounts, accounts with no recorded platform and desktops get the web landing;
+    * failed link (expired, already used, invalid, Supabase error): always the web landing -- there is
+      no verified user, so the account's platform is unknown, and every browser can open the web page.
+
+    See ``app.services.email_confirm_target``.
 
     Result: ``?email_verified=true``, or ``?email_verified=false&reason=link_expired|invalid_link|
     too_many_attempts|server_error`` (``link_expired`` covers expired, already used and unknown links --
