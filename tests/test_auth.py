@@ -56,7 +56,8 @@ async def test_signup_with_immediate_session(client, supabase, db):
     assert data["user"]["role"] == "job_seeker"
     assert "password" not in r.text.lower().replace("password", "", 0) or STRONG not in r.text
     sent = json.loads(supabase.requests[-1].content)
-    assert sent["data"] == {"full_name": "New User"}
+    # signup_platform only decides where the confirmation link lands (no Origin, no client_platform -> mobile).
+    assert sent["data"] == {"full_name": "New User", "signup_platform": "mobile"}
     assert supabase.requests[-1].headers["apikey"] == "test-anon-key"
     assert await db.get(User, uuid.UUID(payload["user"]["id"])) is not None
 

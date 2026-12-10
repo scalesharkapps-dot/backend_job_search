@@ -109,6 +109,10 @@ class Settings(BaseSettings):
     FRONTEND_URL: str | None = None
     # Frontend route that shows the verification result (?email_verified=true|false&reason=...).
     AUTH_EMAIL_VERIFIED_PATH: str = "/login"
+    # Web route that sets the new password after a recovery link (FRONTEND_URL origin + this path).
+    # Used as the recovery e-mail's redirect_to for web requests; the app deep link
+    # AUTH_PASSWORD_RESET_REDIRECT_URL is used for app requests.
+    AUTH_PASSWORD_RESET_WEB_PATH: str = "/reset-password"
     PASSWORD_MIN_LENGTH: int = 8
     # Signup verification e-mails: 1 initial + at most this many successful resends per cycle
     # (persisted in PostgreSQL, see app/services/email_verification.py).
@@ -351,9 +355,27 @@ class Settings(BaseSettings):
 
     @property
     def password_reset_redirect_url(self) -> str | None:
-        """The single ``redirect_to`` used for every password-recovery e-mail: the app deep link
-        ``AUTH_PASSWORD_RESET_REDIRECT_URL`` (e.g. ``sharkhire://auth/reset-password``), as configured."""
+        """The mobile app's recovery ``redirect_to``: ``AUTH_PASSWORD_RESET_REDIRECT_URL``
+        (e.g. ``sharkhire://auth/reset-password``), as configured."""
         return self._unquote(self.AUTH_PASSWORD_RESET_REDIRECT_URL) or None
+
+    @property
+    def password_reset_web_url(self) -> str | None:
+        """The web app's recovery ``redirect_to``: ``FRONTEND_URL`` origin + ``AUTH_PASSWORD_RESET_WEB_PATH``
+        (e.g. https://sharkhire.vercel.app/reset-password). None without an http(s) ``FRONTEND_URL``."""
+        from urllib.parse import urlsplit
+
+        parts = urlsplit(self._unquote(self.FRONTEND_URL))
+        if parts.scheme not in ("http", "https") or not parts.netloc:
+            return None
+        path = "/" + self._unquote(self.AUTH_PASSWORD_RESET_WEB_PATH).lstrip("/")
+        return f"{parts.scheme}://{parts.netloc}{path}"
+
+    def password_reset_redirect_for(self, platform: str | None) -> str | None:
+        """Recovery ``redirect_to`` for a request from ``platform`` (``web`` or the app). Only configured
+        values; falls back to the other target when the preferred one is not configured."""
+        web, app = self.password_reset_web_url, self.password_reset_redirect_url
+        return (web or app) if platform == "web" else (app or web)
 
     @property
     def email_redirect_url(self) -> str | None:
@@ -405,10 +427,10 @@ class Settings(BaseSettings):
 
     @property
     def email_confirm_redirect_url(self) -> str | None:
-        """Where ``GET /auth/confirm`` redirects after verifying a link. Only from configuration:
-
-        1. the web landing (``FRONTEND_URL``, or an http(s) ``AUTH_EMAIL_REDIRECT_URL``) when set;
-        2. otherwise the mobile app deep link ``AUTH_EMAIL_REDIRECT_URL`` (no ``FRONTEND_URL`` needed).
+        """A configured target for ``GET /auth/confirm`` (None = the route answers 503). Only from
+        configuration: the web landing (``FRONTEND_URL``, or an http(s) ``AUTH_EMAIL_REDIRECT_URL``) and/or
+        the mobile app deep link ``AUTH_EMAIL_REDIRECT_URL``. With both, the target is chosen per account
+        and device by ``app.services.email_confirm_target.confirm_target``.
         """
         return self.email_verified_redirect_url or self.email_confirm_deep_link
 
@@ -422,7 +444,12 @@ class Settings(BaseSettings):
             ("AUTH_EMAIL_REDIRECT_URL", self.email_redirect_url or ""),
             ("AUTH_PASSWORD_RESET_REDIRECT_URL", self.password_reset_redirect_url or ""),
         ):
-            if not value and name == "AUTH_PASSWORD_RESET_REDIRECT_URL":
+            if not value and name == "AUTH_PASSWORD_RESET_REDIRECT_URL" and self.password_reset_web_url:
+                warnings.append(
+                    "AUTH_PASSWORD_RESET_REDIRECT_URL is not set: app password-recovery e-mails open the web "
+                    "reset page (FRONTEND_URL + AUTH_PASSWORD_RESET_WEB_PATH) instead of the app"
+                )
+            elif not value and name == "AUTH_PASSWORD_RESET_REDIRECT_URL":
                 warnings.append(
                     "AUTH_PASSWORD_RESET_REDIRECT_URL is not set: POST /api/v1/auth/forgot-password returns "
                     "503 password_reset_not_configured (set it to the app deep link, e.g. sharkhire://auth/reset-password)"

@@ -336,7 +336,8 @@ async def test_missing_redirect_logs_one_clear_error(client, supabase, caplog):
     assert r.status_code == 503
     assert r.json()["error"]["code"] == "password_reset_not_configured" and r.json()["success"] is False
     errors = [rec.getMessage() for rec in caplog.records if rec.levelno >= logging.ERROR]
-    assert len(errors) == 1 and "AUTH_PASSWORD_RESET_REDIRECT_URL is not set" in errors[0]
+    assert len(errors) == 1 and "No password-recovery redirect is configured" in errors[0]
+    assert "AUTH_PASSWORD_RESET_REDIRECT_URL" in errors[0] and "FRONTEND_URL" in errors[0]
 
 
 @pytest.mark.parametrize("raw", ['"sharkhire://auth/reset-password"', "'sharkhire://auth/reset-password'",

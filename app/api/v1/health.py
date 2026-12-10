@@ -137,15 +137,26 @@ async def auth_config_health() -> JSONResponse:
     Does not contact Supabase, so it cannot detect Dashboard settings (Redirect URLs, SMTP).
     """
     s = get_settings()
-    reset_status = "configured" if s.password_reset_redirect_url else "missing AUTH_PASSWORD_RESET_REDIRECT_URL"
+    if s.password_reset_redirect_url and s.password_reset_web_url:
+        reset_status = "configured"
+        reset_targets = "web and app deep link"
+    elif s.password_reset_redirect_url or s.password_reset_web_url:
+        reset_status = "configured"
+        reset_targets = "app deep link only" if s.password_reset_redirect_url else "web only"
+    else:
+        reset_status = "missing AUTH_PASSWORD_RESET_REDIRECT_URL"
+        reset_targets = "none"
     supabase_auth = (
         "configured" if s.supabase_url and s.SUPABASE_ANON_KEY else "missing SUPABASE_URL or SUPABASE_ANON_KEY"
     )
     email_redirect = "configured" if s.email_redirect_url else "missing AUTH_EMAIL_REDIRECT_URL"
     # Where GET /auth/confirm redirects after verifying a link: the web landing (FRONTEND_URL or an
-    # http(s) AUTH_EMAIL_REDIRECT_URL) or, without one, the app deep link AUTH_EMAIL_REDIRECT_URL.
-    # Only needed when the e-mail template links to /auth/confirm, so it never affects "status".
-    if s.email_verified_redirect_url:
+    # http(s) AUTH_EMAIL_REDIRECT_URL), the app deep link AUTH_EMAIL_REDIRECT_URL, or both (chosen per
+    # account and device). Only needed when the e-mail template links to /auth/confirm, so it never
+    # affects "status".
+    if s.email_verified_redirect_url and s.email_confirm_deep_link:
+        confirm_landing = "configured (web and app deep link)"
+    elif s.email_verified_redirect_url:
         confirm_landing = "configured"
     elif s.email_confirm_deep_link:
         confirm_landing = "configured (app deep link)"
@@ -157,6 +168,7 @@ async def auth_config_health() -> JSONResponse:
         content={
             "status": "ok" if healthy else "misconfigured",
             "password_reset": reset_status,
+            "password_reset_targets": reset_targets,
             "supabase_auth": supabase_auth,
             "email_verification_redirect": email_redirect,
             "email_confirm_landing": confirm_landing,
